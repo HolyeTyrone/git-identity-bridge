@@ -1,0 +1,206 @@
+import SwiftUI
+import GitBridgeCore
+
+private func storageSize(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+}
+
+struct StorageMetric: View {
+    let title: String
+    let bytes: Int64
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(storageSize(bytes)).font(.title3.weight(.semibold)).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            .background(Color(nsColor: .controlBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct StorageManagementView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    @State private var overview: StorageOverview?
+    @State private var keepCount = 3
+    @State private var automatic = false
+    @State private var cleanupPlan: StorageCleanupPlan?
+    @State private var selectedItems: Set<String> = []
+    @State private var compactPlan: StorageCompactionPlan?
+    @State private var receipts: [StorageCleanupReceipt] = []
+    @State private var compactions: [StorageCompactionReceipt] = []
+    @State private var status: String?
+    @State private var loading = true
+
+    var policyChanged: Bool {
+        guard let policy = overview?.policy else { return false }
+        return policy.retainedApplicationBackups != keepCount || policy.automaticCleanup != automatic
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(title: "空间与备份管理", subtitle: "查看各仓库占用，保留同步历史，按计划释放恢复副本")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let overview {
+                        HStack { StorageMetric(title: "应用状态总计", bytes: overview.totalBytes); StorageMetric(title: "隔离 Git 历史", bytes: overview.objectBytes); StorageMetric(title: "恢复备份", bytes: overview.recoveryBytes); StorageMetric(title: "可安全清理", bytes: overview.reclaimableBytes) }
+                        DisclosureGroup("各仓库与发布目标的占用") {
+                            ForEach(overview.repositories) { repository in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack { Text(repository.name).font(.headline); Spacer(); Text(storageSize(repository.totalBytes)).monospacedDigit() }
+                                    Text("本机隔离历史：\(storageSize(repository.sourceBytes)) · 恢复记录与备份：\(storageSize(repository.recoveryBytes))").font(.caption).foregroundStyle(.secondary)
+                                    ForEach(repository.targets) { target in
+                                        HStack { Text("\(target.name) · \(target.branch) · \(target.epochCount) 个历史版本"); Spacer(); Text(storageSize(target.bytes)).monospacedDigit() }.font(.caption)
+                                    }
+                                }.padding(.vertical, 8)
+                            }
+                            Text("隔离合并副本：\(storageSize(overview.stagingBytes)) · 日志：\(storageSize(overview.logBytes))。数值为当前磁盘分配量，外部完整备份需在其所在磁盘管理。").font(.caption).foregroundStyle(.secondary)
+                        }
+                        retentionSettings
+                        backups(overview.backups)
+                        maintenance
+                        history
+                    } else if loading {
+                        HStack { ProgressView(); Text("正在统计本地空间…") }.frame(maxWidth: .infinity).padding(40)
+                    }
+                    if let status { Text(status).font(.callout).textSelection(.enabled).accessibilityIdentifier("storage-status") }
+                }.padding(2)
+            }.accessibilityIdentifier("storage-management-scroll")
+            HStack {
+                if model.isBusy { ProgressView().controlSize(.small); Text(model.activeTitle).font(.caption); Button("取消") { model.cancel() } }
+                Spacer()
+                Button("刷新占用") { run("统计空间") { try await reload(resetPolicy: true) } }.disabled(model.isBusy)
+                Button("完成") { dismiss() }.disabled(model.isBusy).accessibilityIdentifier("storage-done")
+            }
+        }.padding(22).frame(width: 940, height: 690)
+            .task { do { try await reload(resetPolicy: true) } catch { status = error.localizedDescription }; loading = false }
+    }
+
+    var retentionSettings: some View {
+        GroupBox("备份保留策略") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Stepper("每个仓库分支保留最近 \(keepCount) 份成功应用备份", value: $keepCount, in: 1...100)
+                        .accessibilityIdentifier("retained-backup-count")
+                    Spacer()
+                    Button("保存保留策略") {
+                        run("保存保留策略") {
+                            try await model.core().saveStoragePolicy(retainedApplicationBackups: keepCount, automaticCleanup: automatic)
+                            try await reload(resetPolicy: true)
+                            status = automatic ? "保留策略已保存；后续成功应用、发布及重启将自动清理。当前已有文件请查看下面的清理预览。" : "保留策略已保存；自动清理关闭，文件只在确认清理计划后释放。"
+                        }
+                    }.disabled(model.isBusy || !policyChanged).accessibilityIdentifier("save-storage-policy")
+                }
+                Toggle("启用自动清理已完成副本及超过保留数量的成功应用备份", isOn: $automatic)
+                    .accessibilityIdentifier("automatic-storage-cleanup")
+                Text("手动固定、失败、待核验和未完成应用的恢复信息继续保留。自动清理默认关闭，升级不会直接删除旧备份。远端历史替换备份单独保留。").font(.caption).foregroundStyle(.secondary)
+            }.padding(8).disabled(model.isBusy)
+        }.onChange(of: keepCount) { _, _ in cleanupPlan = nil; compactPlan = nil }
+            .onChange(of: automatic) { _, _ in cleanupPlan = nil; compactPlan = nil }
+    }
+
+    func backups(_ entries: [StorageRecoveryBackup]) -> some View {
+        GroupBox("应用前恢复备份") {
+            if entries.isEmpty {
+                Text("尚无应用前备份。").font(.caption).foregroundStyle(.secondary).padding(8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(entries) { backup in
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(backup.repositoryName) · \(backup.branch)").font(.subheadline.weight(.medium))
+                                    Text(backup.created, format: .dateTime.year().month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                                    Text(backup.reason).font(.caption).foregroundStyle(backup.canCleanup ? .orange : .secondary)
+                                }
+                                Spacer()
+                                Text(storageSize(backup.bytes)).font(.caption).monospacedDigit()
+                                Toggle("固定", isOn: Binding(get: { backup.pinned }, set: { value in
+                                    run("更新备份固定状态") {
+                                        try await model.core().setRecoveryPinned(backup.id, pinned: value)
+                                        cleanupPlan = nil; try await reload()
+                                    }
+                                })).toggleStyle(.checkbox).disabled(model.isBusy || !backup.bundlePresent)
+                                    .accessibilityIdentifier("pin-backup-\(backup.id.uuidString)")
+                            }
+                            Divider()
+                        }
+                    }.padding(8)
+                }.frame(maxHeight: 210).accessibilityIdentifier("recovery-backup-list")
+            }
+        }
+    }
+
+    var maintenance: some View {
+        GroupBox("按计划清理与压缩") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("预览可清理内容") {
+                        run("检查清理范围") {
+                            cleanupPlan = try await model.core().prepareStorageCleanup()
+                            selectedItems = Set(cleanupPlan!.items.map(\.id)); compactPlan = nil
+                        }
+                    }.accessibilityIdentifier("prepare-storage-cleanup")
+                    Button("检查对象库压缩") {
+                        run("核对精确映射与对象") { compactPlan = try await model.core().prepareStorageCompaction(); cleanupPlan = nil }
+                    }.accessibilityIdentifier("prepare-storage-compaction")
+                    if policyChanged { Text("先保存上面的保留策略。 ").font(.caption).foregroundStyle(.secondary) }
+                }.disabled(model.isBusy || policyChanged)
+                if let plan = cleanupPlan {
+                    if plan.items.isEmpty {
+                        Text("没有符合当前保留策略的可清理内容。").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("清理后，下面这些日期的应用前恢复文件或已应用隔离副本将被释放。对应恢复记录仍保留，已释放的应用前文件无法再从该记录恢复。").font(.caption).foregroundStyle(.orange)
+                        ForEach(plan.items) { item in
+                            Toggle(isOn: Binding(get: { selectedItems.contains(item.id) }, set: { if $0 { selectedItems.insert(item.id) } else { selectedItems.remove(item.id) } })) {
+                                HStack { Text(item.label); Text(item.created, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary); Spacer(); Text(storageSize(item.bytes)).monospacedDigit() }
+                            }.toggleStyle(.checkbox).font(.caption).disabled(model.isBusy)
+                                .accessibilityIdentifier("cleanup-item-\(item.id)")
+                        }
+                        let bytes = plan.items.filter { selectedItems.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
+                        Button("确认清理所选内容 · 释放约 \(storageSize(bytes))") {
+                            run("释放已确认的恢复文件") {
+                                let result = try await model.core().executeStorageCleanup(plan, selectedIDs: selectedItems, progress: model.progressSink)
+                                cleanupPlan = nil; try await reload()
+                                status = "\(result.state == "succeeded" ? "清理完成" : "清理已停止") · 已释放约 \(storageSize(result.freedBytes))。\n\(result.detail)"
+                            }
+                        }.buttonStyle(.borderedProminent).disabled(model.isBusy || selectedItems.isEmpty).accessibilityIdentifier("execute-storage-cleanup")
+                    }
+                }
+                if let plan = compactPlan {
+                    Text("已核对 \(plan.stores.count) 个隔离对象库、\(plan.protectedCommits) 个精确提交。压缩保留全部版本及不可达对象，完成后再核验 tree 和 parents；释放空间以实际结果为准。").font(.caption).foregroundStyle(.secondary)
+                    Button("确认压缩已核对的对象库") {
+                        run("压缩并核验隔离对象库") {
+                            let result = try await model.core().executeStorageCompaction(plan, progress: model.progressSink)
+                            compactPlan = nil; try await reload()
+                            status = result.freedBytes >= 0 ? "压缩\(result.state == "succeeded" ? "完成" : "已停止") · 净释放约 \(storageSize(result.freedBytes))。\n\(result.detail)" : "压缩\(result.state == "succeeded" ? "完成" : "已停止") · 对象已保留，磁盘增加约 \(storageSize(-result.freedBytes))。\n\(result.detail)"
+                        }
+                    }.disabled(model.isBusy || plan.stores.isEmpty).accessibilityIdentifier("execute-storage-compaction")
+                }
+                Text("清理前会再次检查固定状态、任务及文件内容。源文件夹、所有规则版本、map/checkpoint 和远端均不属于清理范围。").font(.caption2).foregroundStyle(.secondary)
+            }.padding(8)
+        }
+    }
+
+    var history: some View {
+        DisclosureGroup("最近空间管理结果") {
+            ForEach(receipts.prefix(3)) { result in
+                Text("\(result.created.formatted()) · 清理 \(result.completedItems.count)/\(result.items.count) 项 · \(storageSize(result.freedBytes)) · \(result.detail)").font(.caption).textSelection(.enabled)
+            }
+            ForEach(compactions.prefix(3)) { result in
+                Text("\(result.created.formatted()) · 压缩 \(result.completedStores.count) 个对象库 · \(result.detail)").font(.caption).textSelection(.enabled)
+            }
+        }
+    }
+
+    func reload(resetPolicy: Bool = false) async throws {
+        overview = try await model.core().storageOverview()
+        if resetPolicy, let policy = overview?.policy { keepCount = policy.retainedApplicationBackups; automatic = policy.automaticCleanup }
+        receipts = try await model.core().store.plans(StorageCleanupReceipt.self, kind: "storage-cleanup-receipt").sorted { $0.created > $1.created }
+        compactions = try await model.core().store.plans(StorageCompactionReceipt.self, kind: "storage-compaction-receipt").sorted { $0.created > $1.created }
+    }
+
+    func run(_ title: String, operation: @escaping @MainActor () async throws -> Void) {
+        status = nil
+        model.perform(title, onFailure: { status = $0.localizedDescription }, operation: operation)
+    }
+}

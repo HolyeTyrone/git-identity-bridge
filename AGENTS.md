@@ -1,0 +1,22 @@
+# Git Identity Bridge 开发规则
+
+- 使用中文沟通，保留 English 技术术语，响应前缀 `⚡ [mode]: summary`
+- 开发目标和默认决策以 `DESIGN.md`、`DEVELOPMENT_PLAN.md` 为准，先读取再修改
+- 主语言 Swift，UI 使用 SwiftUI，只适配 macOS 14+ arm64
+- 优先系统框架和 Git/OpenSSH CLI；新依赖必须先说明必要性
+- 所有自动化验证使用新建临时仓库和本地 bare remote，原业务仓库只允许只读检查
+- 实际远端写入必须来自用户在 UI 中明确执行的操作，且目标 URL、分支、身份规则、SSH profile 和影响范围已经展示
+- 原仓库中的 commit、工作文件、index、remote、user.name/email、SSH 配置不得在扫描、历史改写、push、拉回分析阶段被修改
+- 修改源仓库 remote 是独立功能；最终应用合并是独立功能；均展示计划后才执行
+- 任意选中工作区存在 staged、unstaged、未忽略的 untracked 文件或未完成 Git 操作时，阻断整批执行并列出原因
+- 不自动 stash、commit、reset --hard、clean，不直接在原仓库 rebase 或重写历史
+- 保存每个目标、每个规则版本的 commit 映射和同步基线；已有节点复用映射，不能靠提交数量、日期或 tree 相同来猜测祖先
+- 所有 URL、路径、规则字段和 SSH 参数作为数据校验；进程使用参数数组，禁止将用户输入拼接成 shell 命令
+- 私钥由 OpenSSH/ssh-agent 使用；程序保存路径、公钥指纹和 profile，不读取、复制、导出或记录私钥正文
+- 密码、passphrase、token 不进入普通日志、SQLite、导出文件或提交；日志必须脱敏
+- 对同一个 git common directory 的操作串行，任务具有取消、超时、失败与结果未知状态
+- push 成功要复查远端 ref；取消/断线后不能假定远端没有发生变化
+- 已有远端的历史替换必须作为迁移计划，使用明确 expected OID 的 lease；禁止自动裸 force push 或镜像删除远端分支
+- 不把 Git 仓库内容上传给额外服务，不添加 telemetry
+- 先证明双向同步算法和恢复路径，再完善 UI；交付必须包含完整核心流程，不能止于静态界面或单向 push
+- 核心 Git 回归测试必须有真实仓库、真实对象与真实合并行为；避免只 mock 命令成功

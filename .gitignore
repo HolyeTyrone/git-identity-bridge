@@ -1,0 +1,36 @@
+# Swift / Xcode build and distribution outputs
+.build/
+.swiftpm/
+build/
+dist/
+DerivedData/
+*.xcarchive/
+*.xcresult/
+*.log
+
+# Local IDE, tool and macOS state
+.DS_Store
+*.xcuserstate
+xcuserdata/
+.serena/
+.codex/
+.agents/
+__pycache__/
+*.py[cod]
+
+# Generated acceptance evidence
+/docs/evidence/
+
+# Managed repositories, application state and recovery data
+/repositories/
+/staging/
+/checkpoints/
+/ssh-profiles/
+/logs/
+/backups/
+*.git/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.bundle
