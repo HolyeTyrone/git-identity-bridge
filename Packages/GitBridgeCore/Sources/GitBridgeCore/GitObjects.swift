@@ -135,9 +135,12 @@ public enum GitObjects {
         try ObjectID.validate(oid); return oid
     }
     public static func commits(_ head: String, excluding: String? = nil, in git: GitClient) async throws -> [String] {
+        try await commits(head, excludingMany: excluding.map { [$0] } ?? [], in: git)
+    }
+    public static func commits(_ head: String, excludingMany: [String], in git: GitClient) async throws -> [String] {
         try ObjectID.validate(head)
         var args = ["rev-list", "--topo-order", "--reverse", head]
-        if let excluding { try ObjectID.validate(excluding); args.append("^" + excluding) }
+        for oid in excludingMany { try ObjectID.validate(oid); args.append("^" + oid) }
         args.append("--")
         return try await git.text(args).split(separator: "\n").map(String.init)
     }

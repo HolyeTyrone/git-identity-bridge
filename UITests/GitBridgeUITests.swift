@@ -880,6 +880,65 @@ final class GitBridgeUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    func testCollaboratorNewRemoteBranchDiscoveredPreviewedCreatedLocallyAndRepublished() async throws {
+        let seed = try await seed()
+        defer { try? FileManager.default.removeItem(at: seed.root) }
+        let sourceGit = GitClient(path: seed.source.path, runner: runner, managed: true)
+        let app = launch(seed)
+        defer { app.terminate() }
+
+        // Step 1: Computer A publishes initial main
+        app.buttons["prepare-push"].firstMatch.click()
+        XCTAssertTrue(app.buttons["execute-push"].waitForExistence(timeout: 30))
+        app.buttons["execute-push"].click()
+        XCTAssertTrue(waitForText("已核验成功", in: app))
+        waitForIdle(app)
+
+        // Step 2: Computer B clones remote, creates new branch feature/from-b, pushes all branches
+        let otherDir = seed.root.appendingPathComponent("电脑B克隆")
+        let rootGit = GitClient(path: seed.root.path, runner: runner, managed: true)
+        _ = try await rootGit.checked(["clone", "--no-local", "--", seed.remote.path, otherDir.path])
+        let otherGit = GitClient(
+            path: otherDir.path,
+            runner: runner,
+            managed: true,
+            environment: ["GIT_AUTHOR_NAME": "Computer B", "GIT_AUTHOR_EMAIL": "b@remote.test", "GIT_COMMITTER_NAME": "Computer B", "GIT_COMMITTER_EMAIL": "b@remote.test"]
+        )
+        _ = try await otherGit.checked(["switch", "-c", "feature/from-b"])
+        try FileSystem.write(Data("new branch on B\n".utf8), to: otherDir.appendingPathComponent("from-b.txt"))
+        _ = try await otherGit.checked(["add", "from-b.txt"])
+        _ = try await otherGit.checked(["commit", "--no-gpg-sign", "-m", "commit on new branch"])
+        _ = try await otherGit.checked(["push", "--all", "--", seed.remote.path])
+
+        // Step 3: Computer A scans remote branches from Targets page, pulls & creates local branch
+        targetTab(in: app).click()
+        let discover = app.buttons["discover-branches-\(seed.targetID.uuidString)"]
+        XCTAssertTrue(discover.waitForExistence(timeout: 10))
+        discover.click()
+        waitForIdle(app)
+
+        let pullNewBranch = app.buttons["pull-remote-branch-feature/from-b"]
+        XCTAssertTrue(pullNewBranch.waitForExistence(timeout: 15))
+        pullNewBranch.click()
+
+        let reviewApply = app.buttons["review-apply"]
+        XCTAssertTrue(reviewApply.waitForExistence(timeout: 30))
+        waitForIdle(app)
+        XCTAssertTrue(waitForText("可创建本机新分支", in: app))
+        XCTAssertTrue(waitForText("from-b.txt", in: app))
+
+        reviewApply.click()
+        let executeApply = app.buttons["execute-apply"]
+        XCTAssertTrue(executeApply.waitForExistence(timeout: 10))
+        executeApply.click()
+        XCTAssertTrue(waitForText("候选已应用", in: app))
+        app.windows.buttons["完成"].firstMatch.click()
+        waitForIdle(app)
+
+        let createdBranchOID = try await sourceGit.oid("refs/heads/feature/from-b")
+        XCTAssertNotNil(createdBranchOID)
+    }
 }
 
 private enum WorkspaceTabLabel { static let targets = "发布目标与 SSH" }

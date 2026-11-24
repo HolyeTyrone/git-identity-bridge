@@ -44,7 +44,12 @@ extension BridgeEngine {
         guard plan.canApply, let candidate = plan.candidateHead else { throw BridgeError.invalid("此预演没有可应用候选") }
         try await inspector.revalidate(plan.snapshots, repositories: records, progress: progress)
         let repository = try await store.repository(plan.target.repositoryID)
-        guard plan.sourceSnapshot.branch == plan.target.sourceRef, plan.sourceSnapshot.head == plan.sourceSnapshot.selectedOID else { throw BridgeError.invalid("应用需要源工作区当前 checkout 的分支与计划 source ref 一致") }
+        let isCreatingBranch = plan.outcome == .createBranch
+        if !isCreatingBranch {
+            guard plan.sourceSnapshot.branch == plan.target.sourceRef, plan.sourceSnapshot.head == plan.sourceSnapshot.selectedOID else {
+                throw BridgeError.invalid("应用需要源工作区当前 checkout 的分支与计划 source ref 一致")
+            }
+        }
         try await validateSyncPlanConfiguration(plan)
         let auth = try await ssh.prepare(target: plan.target, source: repository, runner: runner)
         guard auth.fingerprint == plan.authentication.fingerprint else { throw BridgeError.stale("认证配置在预演后改变") }
@@ -52,14 +57,22 @@ extension BridgeEngine {
         progress?(ProgressEvent(stage: "远端复核", message: "确认远端分支仍与已查看的应用计划一致"))
         guard try await remoteHead(plan.target, git: publish) == plan.remoteHead else { throw BridgeError.stale("远端在预演后发生变化，请重新分析") }
         let sourceCache = managedGit(sourceURL(repository.id))
-        guard try await sourceCache.isAncestor(plan.sourceSnapshot.selectedOID!, candidate), try await sourceCache.isAncestor(plan.restoredHead, candidate) else { throw BridgeError.mapping("候选不能 fast-forward 包含计划源 tip / 恢复 tip") }
+        let ancestorBase = plan.sourceSnapshot.selectedOID ?? plan.checkpoint.canonicalAnchor
+        guard try await sourceCache.isAncestor(ancestorBase, candidate), try await sourceCache.isAncestor(plan.restoredHead, candidate) else {
+            throw BridgeError.mapping("候选不能 fast-forward 包含计划基线 / 恢复 tip")
+        }
         let object = try await GitObjects.commit(candidate, in: sourceCache)
         let id = UUID(), relative = "checkpoints/\(id.uuidString)", directory = root.appendingPathComponent(relative)
         try FileSystem.directory(directory)
         let original = GitClient(path: repository.path, runner: runner, extraConfig: ["merge.autoStash=false", "commit.gpgSign=false"])
+        if isCreatingBranch {
+            let refExists = try await original.run(["show-ref", "--verify", "--quiet", plan.target.sourceRef]).exitCode == 0
+            guard !refExists else { throw BridgeError.stale("源工作区已存在分支 \(plan.target.sourceBranch)，停止覆盖创建；请重新分析") }
+        }
         progress?(ProgressEvent(stage: "保存恢复信息", message: "创建源分支 bundle、index 与 ref 快照"))
         let bundle = relative + "/before-source.bundle"
-        _ = try await original.checked(["bundle", "create", root.appendingPathComponent(bundle).path, plan.target.sourceRef])
+        let bundleRef = isCreatingBranch ? (plan.sourceSnapshot.branch ?? "HEAD") : plan.target.sourceRef
+        _ = try await original.checked(["bundle", "create", root.appendingPathComponent(bundle).path, bundleRef])
         let refs = try await original.text(["for-each-ref", "--format=%(refname) %(objectname)"]).split(separator: "\n").map(String.init)
         let config = Redactor.clean(try await original.run(["config", "--local", "--list", "--show-origin"]).text).split(separator: "\n").map(String.init)
         let indexPath = try await original.text(["rev-parse", "--path-format=absolute", "--git-path", "index"])
@@ -70,37 +83,69 @@ extension BridgeEngine {
                                       configDisplay: config, refs: refs, state: "prepared", detail: "外部 bundle、index 与 ref 快照已保存；原 remote/identity 配置不改写", created: Date())
         try FileSystem.json(recovery, to: directory.appendingPathComponent("recovery.json"))
         try await store.savePlan(recovery, id: id, kind: "recovery")
-        try await store.saveTask(BridgeTask(id: id, repositoryID: repository.id, targetID: plan.target.id, kind: "apply", state: .prepared, detail: "备份完成，准备 ff-only 应用"))
+        try await store.saveTask(BridgeTask(id: id, repositoryID: repository.id, targetID: plan.target.id, kind: "apply", state: .prepared, detail: isCreatingBranch ? "备份完成，准备受控创建本机新分支" : "备份完成，准备 ff-only 应用"))
         let log = TaskLog(root: root, taskID: id, sink: progress)
         var mutated = false
         do {
             // Final check happens after backup and immediately before importing objects.
             try await inspector.revalidate(plan.snapshots, repositories: records, progress: { log.emit($0) })
-            _ = try await updateTask(id, state: .running, detail: "受控导入候选；源工作区只执行 ff-only")
+            _ = try await updateTask(id, state: .running, detail: isCreatingBranch ? "受控导入恢复对象并创建本机新分支" : "受控导入候选；源工作区只执行 ff-only")
             log.emit(ProgressEvent(taskID: id, stage: "导入隔离候选", message: "只导入候选对象与计划中的临时 ref"))
             mutated = true
             _ = try await original.checked(["-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", sourceURL(repository.id).path, "\(candidate):\(recovery.temporaryRef)"])
-            // Import touches only objects / the explicit temporary ref. Recheck the
-            // original working tree and index before advancing the checked-out branch.
             try await inspector.revalidate(plan.snapshots, repositories: records, progress: { log.emit($0) })
-            log.emit(ProgressEvent(taskID: id, stage: "应用 fast-forward", message: "按已确认计划推进源分支"))
-            let decoder = ProgressDecoder(taskID: id, sink: { log.emit($0) })
-            _ = try await original.checked(["merge", "--ff-only", "--no-edit", "--no-stat", "--", candidate], timeout: 180, onOutput: { decoder.consume(stream: $0, data: $1) })
-            decoder.finish()
-            let actual = try await original.oid("HEAD")
-            let inspection = try await inspector.inspect(repository, includeHistory: false, progress: { log.emit($0) })
-            guard actual == candidate, inspection.issues.isEmpty, try await original.text(["rev-parse", "HEAD^{tree}"]) == object.tree,
-                  inspection.snapshot.configDigest == plan.sourceSnapshot.configDigest else { throw BridgeError.stale("应用后 HEAD/tree/status/config 核验失败；请检查恢复记录") }
-            let anchorObject = try await GitObjects.commit(plan.restoredHead, in: sourceCache)
-            try await store.saveCheckpoint(SyncCheckpoint(targetID: plan.target.id, epochID: plan.epochID, canonicalAnchor: plan.restoredHead, remoteHead: plan.remoteHead,
-                                                          localHeadAtSync: candidate, tree: anchorObject.tree, updated: Date(), operation: "apply"))
+            let actualHead: String?
+            if isCreatingBranch {
+                log.emit(ProgressEvent(taskID: id, stage: "创建本机分支", message: "在源工作区创建 \(plan.target.sourceBranch)（当前检出分支与工作文件保持不变）"))
+                _ = try await original.checked(["branch", "--no-track", "--", plan.target.sourceBranch, candidate])
+                let createdOID = try await original.oid(plan.target.sourceRef)
+                let inspection = try await inspector.inspect(repository, includeHistory: false, progress: { log.emit($0) })
+                guard createdOID == candidate,
+                      try await original.text(["rev-parse", "\(candidate)^{tree}"]) == object.tree,
+                      inspection.issues.isEmpty,
+                      inspection.snapshot.head == plan.sourceSnapshot.head,
+                      inspection.snapshot.indexDigest == plan.sourceSnapshot.indexDigest,
+                      inspection.snapshot.configDigest == plan.sourceSnapshot.configDigest else {
+                    throw BridgeError.stale("创建新分支后分支 OID 或源工作区状态核验失败；请检查恢复记录")
+                }
+                let anchorObject = try await GitObjects.commit(plan.restoredHead, in: sourceCache)
+                let confirmedCheckpoint = SyncCheckpoint(targetID: plan.target.id, epochID: plan.epochID, canonicalAnchor: plan.restoredHead, remoteHead: plan.remoteHead,
+                                                         localHeadAtSync: candidate, tree: anchorObject.tree, updated: Date(), operation: "apply-new-branch")
+                if try await store.checkpoint(plan.target.id) == nil {
+                    try await store.activateImportedBranchTarget(plan.target, checkpoint: confirmedCheckpoint)
+                } else {
+                    try await store.saveCheckpoint(confirmedCheckpoint)
+                }
+                actualHead = createdOID
+            } else {
+                log.emit(ProgressEvent(taskID: id, stage: "应用 fast-forward", message: "按已确认计划推进源分支"))
+                let decoder = ProgressDecoder(taskID: id, sink: { log.emit($0) })
+                _ = try await original.checked(["merge", "--ff-only", "--no-edit", "--no-stat", "--", candidate], timeout: 180, onOutput: { decoder.consume(stream: $0, data: $1) })
+                decoder.finish()
+                let actual = try await original.oid("HEAD")
+                let inspection = try await inspector.inspect(repository, includeHistory: false, progress: { log.emit($0) })
+                guard actual == candidate, inspection.issues.isEmpty, try await original.text(["rev-parse", "HEAD^{tree}"]) == object.tree,
+                      inspection.snapshot.configDigest == plan.sourceSnapshot.configDigest else { throw BridgeError.stale("应用后 HEAD/tree/status/config 核验失败；请检查恢复记录") }
+                let anchorObject = try await GitObjects.commit(plan.restoredHead, in: sourceCache)
+                let confirmedCheckpoint = SyncCheckpoint(targetID: plan.target.id, epochID: plan.epochID, canonicalAnchor: plan.restoredHead, remoteHead: plan.remoteHead,
+                                                         localHeadAtSync: candidate, tree: anchorObject.tree, updated: Date(), operation: "apply")
+                if try await store.checkpoint(plan.target.id) == nil {
+                    try await store.activateImportedBranchTarget(plan.target, checkpoint: confirmedCheckpoint)
+                } else {
+                    try await store.saveCheckpoint(confirmedCheckpoint)
+                }
+                actualHead = actual
+            }
             _ = try await original.checked(["update-ref", "-d", recovery.temporaryRef, candidate])
-            recovery.state = "applied"; recovery.detail = "HEAD/tree/index/status 已核验，原 remote / identity 保留；后续 push 是独立操作"
+            recovery.state = "applied"
+            recovery.detail = isCreatingBranch
+                ? "已创建本机分支 \(plan.target.sourceBranch) 并启用同步基线；原当前分支、工作文件、remote 与 identity 保留"
+                : "HEAD/tree/index/status 已核验，原 remote / identity 保留；后续 push 是独立操作"
             try await store.savePlan(recovery, id: id, kind: "recovery"); try FileSystem.json(recovery, to: directory.appendingPathComponent("recovery.json"))
             let task = try await updateTask(id, state: .succeeded, detail: recovery.detail)
-            _ = try await updateTask(plan.id, state: .succeeded, detail: "隔离候选已经受控应用")
+            _ = try await updateTask(plan.id, state: .succeeded, detail: isCreatingBranch ? "远端新分支已受控创建到本机" : "隔离候选已经受控应用")
             log.emit(ProgressEvent(taskID: id, stage: "应用成功", message: "\(candidate.prefix(12)) · 恢复记录 \(id.uuidString)"))
-            return ApplyResult(task: task, recovery: recovery, head: actual)
+            return ApplyResult(task: task, recovery: recovery, head: actualHead)
         } catch {
             recovery.state = mutated ? "needs-review" : "not-applied"
             recovery.detail = "\(error.localizedDescription)。保留 bundle / 临时 ref，不自动 reset 或覆盖文件"
@@ -145,6 +190,11 @@ extension BridgeEngine {
                 let source = await self.managedGit(self.sourceURL(repository.id))
                 let anchor = try await GitObjects.commit(plan.restoredHead, in: source)
                 try await self.store.saveCheckpoint(SyncCheckpoint(targetID: plan.target.id, epochID: plan.epochID, canonicalAnchor: plan.restoredHead, remoteHead: plan.remoteHead, localHeadAtSync: originalRecovery.candidateHead, tree: anchor.tree, updated: Date(), operation: "recovered-apply"))
+            } else if current == nil, plan.checkpoint.operation == "branch-fork-anchor" {
+                let source = await self.managedGit(self.sourceURL(repository.id))
+                let anchor = try await GitObjects.commit(plan.restoredHead, in: source)
+                let confirmedCheckpoint = SyncCheckpoint(targetID: plan.target.id, epochID: plan.epochID, canonicalAnchor: plan.restoredHead, remoteHead: plan.remoteHead, localHeadAtSync: originalRecovery.candidateHead, tree: anchor.tree, updated: Date(), operation: "recovered-apply-new-branch")
+                try await self.store.activateImportedBranchTarget(plan.target, checkpoint: confirmedCheckpoint)
             }
             var confirmed = originalRecovery; confirmed.state = "applied-confirmed"
             confirmed.detail = "已只读核验源分支包含预演候选、工作区干净；保留更晚的 checkpoint 与恢复 bundle。残留临时 ref 可在核对后单独清理"

@@ -197,6 +197,24 @@ public actor BridgeEngine {
         }
         return head
     }
+    func remoteHeads(url: String, git: GitClient) async throws -> [String: String] {
+        if case .local(let path) = try TargetURL.parse(url) {
+            guard !path.hasPrefix(root.path + "/"), path != root.path else { throw BridgeError.invalid("不能把应用对象库作为发布目标") }
+            let remote = GitClient(path: path, runner: runner, managed: true)
+            guard try await remote.text(["rev-parse", "--is-bare-repository"]) == "true" else { throw BridgeError.invalid("本地发布目标必须是独立 bare remote，源工作区不能作为发布服务") }
+        }
+        let output = try await git.checked(["ls-remote", "--heads", "--", url], timeout: 60).text
+        var heads: [String: String] = [:]
+        for line in output.split(separator: "\n") {
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let oid = String(parts[0]), ref = String(parts[1])
+            guard ref.hasPrefix("refs/heads/") else { continue }
+            try ObjectID.validate(oid)
+            heads[ref] = oid
+        }
+        return heads
+    }
     func fetchRemote(_ target: PublishTarget, expected: String, git: GitClient, ref: String) async throws {
         _ = try await git.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", target.url, "+\(target.targetRef):\(ref)"], timeout: 180)
         guard try await git.oid(ref) == expected else { throw BridgeError.stale("远端在查询后发生变化，请重新生成计划") }

@@ -50,10 +50,13 @@ final class AppModel: ObservableObject {
     @Published var syncPlans: [SyncPlan] = []
     @Published var publishPlans: [UUID: PublishPlan] = [:]
     @Published var diagnostics: [UUID: SSHDiagnostic] = [:]
+    @Published var remoteDiscoveries: [UUID: RemoteBranchDiscovery] = [:]
     @Published var candidates: [SSHCandidate] = []
     @Published var selectedID: UUID?
     @Published var checkedIDs: Set<UUID> = []
+    @Published var sidebarFilter: String = ""
     @Published var tab = WorkspaceTab.overview
+    let presetStore = IdentityPresetStore()
     @Published var isBusy = false
     @Published var ready = false
     @Published var activeTitle = "启动检查"
@@ -83,6 +86,23 @@ final class AppModel: ObservableObject {
     var focusedInspection: RepositoryInspection? { focused.flatMap { inspections[$0.id] } }
     var selectedRepositories: [RepositoryRecord] { repositories.filter { checkedIDs.contains($0.id) } }
     var enabledTargets: [PublishTarget] { targets.filter { checkedIDs.contains($0.repositoryID) && $0.enabled } }
+    var dirtyCheckedRepositories: [(RepositoryRecord, RepositoryInspection)] {
+        selectedRepositories.compactMap { repo in
+            guard let inspection = inspections[repo.id], !inspection.isExecutable else { return nil }
+            return (repo, inspection)
+        }
+    }
+    var cleanCheckedRepositoriesCount: Int {
+        selectedRepositories.filter { repo in inspections[repo.id]?.isExecutable != false }.count
+    }
+    func skipDirtyRepositories() {
+        let dirtyIDs = Set(dirtyCheckedRepositories.map { $0.0.id })
+        checkedIDs.subtract(dirtyIDs)
+        receive(ProgressEvent(stage: "批量范围调整", message: "已从批量范围跳过 \(dirtyIDs.count) 个待处理工作区，保留 \(checkedIDs.count) 个工作区"))
+    }
+    func selectCleanRepositories() {
+        checkedIDs = Set(repositories.filter { inspections[$0.id]?.isExecutable != false }.map(\.id))
+    }
     func targetGroups(repositoryID: UUID? = nil) -> [TargetGroup] {
         let values = targets.filter { repositoryID == nil || $0.repositoryID == repositoryID }
         return Dictionary(grouping: values, by: \.presentationID).values.map {
@@ -143,6 +163,7 @@ final class AppModel: ObservableObject {
             syncPlans = try await engine.store.plans(SyncPlan.self, kind: "sync").sorted { $0.created > $1.created }
             publishPlans = Dictionary(uniqueKeysWithValues: try await engine.store.plans(PublishPlan.self, kind: "publish").map { ($0.id, $0) })
             diagnostics = Dictionary(uniqueKeysWithValues: try await engine.store.plans(SSHDiagnostic.self, kind: "ssh-diagnostic").map { ($0.targetID, $0) })
+            remoteDiscoveries = Dictionary(uniqueKeysWithValues: try await engine.store.plans(RemoteBranchDiscovery.self, kind: "remote-branch-discovery").map { ($0.groupID, $0) })
             var updated: [UUID: SyncCheckpoint] = [:]
             var epochs: [UUID: MappingEpoch] = [:]
             for target in targets {
@@ -159,8 +180,11 @@ final class AppModel: ObservableObject {
         return { buffer.append($0) }
     }
     func isSyncPlanCurrent(_ plan: SyncPlan) -> Bool {
-        guard targets.first(where: { $0.id == plan.target.id }) == plan.target, plan.usesCurrentImportIdentity,
-              let checkpoint = checkpoints[plan.target.id] else { return false }
+        guard targets.first(where: { $0.id == plan.target.id }) == plan.target, plan.usesCurrentImportIdentity else { return false }
+        if checkpoints[plan.target.id] == nil && plan.checkpoint.operation == "branch-fork-anchor" {
+            return true
+        }
+        guard let checkpoint = checkpoints[plan.target.id] else { return false }
         if checkpoint == plan.checkpoint { return true }
         return (plan.outcome == .noChanges || plan.outcome == .alreadyIntegrated) &&
             checkpoint.epochID == plan.epochID && checkpoint.remoteHead == plan.remoteHead &&
@@ -251,13 +275,35 @@ final class AppModel: ObservableObject {
             _ = try await self.core().analyzeSync(targetID: target.id, selectedRepositoryIDs: Array(self.checkedIDs), progress: self.progressSink)
         }
     }
+    func discoverRemoteBranches(for target: PublishTarget) {
+        perform("扫描远端全部分支") {
+            let discovery = try await self.core().discoverRemoteBranches(targetID: target.id, progress: self.progressSink)
+            self.remoteDiscoveries[discovery.groupID] = discovery
+        }
+    }
+    func analyzeDiscoveredBranch(donor: PublishTarget, remoteRef: String, localRef: String? = nil) {
+        checkedIDs.insert(donor.repositoryID); tab = .sync
+        perform("拉回远端新分支并隔离预演") {
+            _ = try await self.core().analyzeRemoteBranch(donorTargetID: donor.id, remoteRef: remoteRef, localRef: localRef, selectedRepositoryIDs: Array(self.checkedIDs), progress: self.progressSink)
+            if let updatedDiscovery = try? await self.core().discoverRemoteBranches(targetID: donor.id) {
+                self.remoteDiscoveries[updatedDiscovery.groupID] = updatedDiscovery
+            }
+        }
+    }
     func apply(_ plan: SyncPlan) {
         applyPreview = nil
         perform("备份并受控应用") {
             let result = try await self.core().applySync(planID: plan.id, progress: self.progressSink)
             if result.task.state != .succeeded { throw BridgeError.stale(result.task.detail) }
             self.inspections[plan.target.repositoryID] = try await self.core().inspect(plan.target.repositoryID, historyLimit: 1000)
-            self.infoText = "候选已应用。恢复记录：\(result.recovery.id.uuidString)\n原 remote / identity 配置保留；后续发布请重新创建 Push 计划。"
+            if let updatedDiscovery = try? await self.core().discoverRemoteBranches(targetID: plan.target.id) {
+                self.remoteDiscoveries[updatedDiscovery.groupID] = updatedDiscovery
+            }
+            if plan.outcome == .createBranch {
+                self.infoText = "候选已应用：已在源工作区创建本地分支 \(plan.target.sourceBranch) 并启用同步基线。\n恢复记录：\(result.recovery.id.uuidString)\n原检出分支、工作文件及 remote / identity 配置保持不变。"
+            } else {
+                self.infoText = "候选已应用。恢复记录：\(result.recovery.id.uuidString)\n原 remote / identity 配置保留；后续发布请重新创建 Push 计划。"
+            }
         }
     }
     func resolve(_ plan: SyncPlan) { perform("验证隔离冲突解决结果") { _ = try await self.core().readResolvedConflict(planID: plan.id) } }

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SyncOutcome: String, Codable, Sendable {
-    case noChanges, localOnly, alreadyIntegrated, fastForward, mergeReady, conflicts
+    case noChanges, localOnly, alreadyIntegrated, fastForward, mergeReady, conflicts, createBranch
     public var label: String {
         switch self {
         case .noChanges: "双方无新增"
@@ -10,9 +10,38 @@ public enum SyncOutcome: String, Codable, Sendable {
         case .fastForward: "可 fast-forward"
         case .mergeReady: "三方合并候选就绪"
         case .conflicts: "隔离副本存在冲突"
+        case .createBranch: "可创建本机新分支"
         }
     }
 }
+
+public struct RemoteBranchDiscoveryItem: Codable, Hashable, Identifiable, Sendable {
+    public var remoteRef: String
+    public var remoteOID: String
+    public var suggestedLocalRef: String
+    public var matchedTargetID: UUID?
+    public var localBranchExists: Bool
+    public var hasCheckpoint: Bool
+    public var remoteChangedFromCheckpoint: Bool
+    public var id: String { remoteRef }
+    public var remoteBranch: String { String(remoteRef.dropFirst("refs/heads/".count)) }
+    public var suggestedLocalBranch: String { String(suggestedLocalRef.dropFirst("refs/heads/".count)) }
+    public var isUntrackedBranch: Bool { !hasCheckpoint }
+}
+
+public struct RemoteBranchDiscovery: Codable, Sendable, Identifiable {
+    public var id: UUID { groupID }
+    public var groupID: UUID
+    public var donorTargetID: UUID
+    public var repositoryID: UUID
+    public var url: String
+    public var checkedAt: Date
+    public var hasConfirmedBaseline: Bool
+    public var items: [RemoteBranchDiscoveryItem]
+    public var untrackedItems: [RemoteBranchDiscoveryItem] { items.filter(\.isUntrackedBranch) }
+    public var updatedTrackedItems: [RemoteBranchDiscoveryItem] { items.filter { $0.hasCheckpoint && $0.remoteChangedFromCheckpoint } }
+}
+
 public struct SyncPlan: Codable, Sendable, Identifiable {
     public var id: UUID
     public var target: PublishTarget
@@ -39,7 +68,7 @@ public struct SyncPlan: Codable, Sendable, Identifiable {
     public var localChanges: [FileChangePreview]? = nil
     public var applicationChanges: [FileChangePreview]? = nil
     public var importRules: IdentityRules? = nil
-    public var canApply: Bool { (outcome == .fastForward || outcome == .mergeReady) && candidateHead != nil }
+    public var canApply: Bool { (outcome == .fastForward || outcome == .mergeReady || outcome == .createBranch) && candidateHead != nil }
     public var usesCurrentImportIdentity: Bool {
         importRules?.hasSameImportIdentity(as: target.rules) == true
     }
@@ -52,15 +81,149 @@ public struct SyncPlan: Codable, Sendable, Identifiable {
 }
 
 extension BridgeEngine {
+    public func discoverRemoteBranches(targetID: UUID, progress: ProgressSink? = nil) async throws -> RemoteBranchDiscovery {
+        let donor = try await store.target(targetID)
+        let repository = try await store.repository(donor.repositoryID)
+        let normalizedURL = try TargetURL.normalized(donor.url)
+        return try await withLocks([repository.commonDirectory]) {
+            progress?(ProgressEvent(stage: "扫描远端分支", message: "读取 \(donor.name) 的远端 refs/heads/*"))
+            let auth = try await self.ssh.prepare(target: donor, source: repository, runner: self.runner)
+            let diagPath = self.root.appendingPathComponent("diagnostics/\(donor.presentationID.uuidString)-heads.git")
+            try await self.ensureBare(diagPath, format: "sha1")
+            let git = await self.managedGit(diagPath, authentication: auth)
+            let heads = try await self.remoteHeads(url: donor.url, git: git)
+            let localGit = GitClient(path: repository.path, runner: self.runner)
+            let localBranches = Set(try await localGit.text(["for-each-ref", "--format=%(refname)", "refs/heads/"]).split(separator: "\n").map(String.init))
+            let sameURLTargets = try await self.store.targets(repositoryID: repository.id).filter {
+                (try? TargetURL.normalized($0.url)) == normalizedURL
+            }
+            var checkpointsByTarget: [UUID: SyncCheckpoint] = [:]
+            for candidate in sameURLTargets {
+                if let cp = try await self.store.checkpoint(candidate.id) { checkpointsByTarget[candidate.id] = cp }
+            }
+            let items = heads.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { ref -> RemoteBranchDiscoveryItem in
+                let tracked = sameURLTargets.first { $0.targetRef == ref && checkpointsByTarget[$0.id] != nil }
+                    ?? sameURLTargets.first { $0.presentationID == donor.presentationID && $0.targetRef == ref }
+                    ?? sameURLTargets.first { $0.targetRef == ref }
+                let cp = tracked.flatMap { checkpointsByTarget[$0.id] }
+                let localRef = tracked?.sourceRef ?? ref
+                let remoteOID = heads[ref]!
+                return RemoteBranchDiscoveryItem(
+                    remoteRef: ref,
+                    remoteOID: remoteOID,
+                    suggestedLocalRef: localRef,
+                    matchedTargetID: tracked?.id,
+                    localBranchExists: localBranches.contains(localRef),
+                    hasCheckpoint: cp != nil,
+                    remoteChangedFromCheckpoint: cp.map { $0.remoteHead != remoteOID } ?? true
+                )
+            }
+            let discovery = RemoteBranchDiscovery(
+                groupID: donor.presentationID,
+                donorTargetID: donor.id,
+                repositoryID: repository.id,
+                url: donor.url,
+                checkedAt: Date(),
+                hasConfirmedBaseline: !checkpointsByTarget.isEmpty,
+                items: items
+            )
+            try await self.store.savePlan(discovery, id: donor.presentationID, kind: "remote-branch-discovery")
+            return discovery
+        }
+    }
+
+    public func analyzeRemoteBranch(donorTargetID: UUID, remoteRef: String, localRef: String? = nil, selectedRepositoryIDs: [UUID]? = nil, progress: ProgressSink? = nil) async throws -> SyncPlan {
+        let destinationLocalRef = localRef ?? remoteRef
+        try await validateRef(remoteRef)
+        try await validateRef(destinationLocalRef)
+        let donor = try await store.target(donorTargetID)
+        let normalizedURL = try TargetURL.normalized(donor.url)
+        let existingTargets = try await store.targets(repositoryID: donor.repositoryID)
+        if let tracked = existingTargets.first(where: {
+            (try? TargetURL.normalized($0.url)) == normalizedURL && $0.targetRef == remoteRef && $0.sourceRef == destinationLocalRef
+        }), try await store.checkpoint(tracked.id) != nil {
+            return try await analyzeSync(targetID: tracked.id, selectedRepositoryIDs: selectedRepositoryIDs, progress: progress)
+        }
+        let repositories = try await (selectedRepositoryIDs ?? [donor.repositoryID]).asyncMap { try await self.store.repository($0) }
+        guard repositories.contains(where: { $0.id == donor.repositoryID }) else {
+            throw BridgeError.invalid("拉回目标所在仓库必须在选中工作区中")
+        }
+        let scope = repositories
+        return try await withLocks(scope.map(\.commonDirectory) + ["configuration"]) {
+            let currentDonor = try await self.store.target(donorTargetID)
+            let repoTargets = try await self.store.targets(repositoryID: currentDonor.repositoryID)
+            let groupID = currentDonor.presentationID
+            if let conflict = repoTargets.first(where: {
+                $0.presentationID == groupID && ($0.sourceRef == destinationLocalRef || $0.targetRef == remoteRef) &&
+                !($0.sourceRef == destinationLocalRef && $0.targetRef == remoteRef)
+            }) {
+                throw BridgeError.invalid("此发布目标已有分支映射占用 \(conflict.sourceBranch) → \(conflict.targetBranch)，请调整分支名")
+            }
+            var branchTarget: PublishTarget
+            if var existing = repoTargets.first(where: {
+                $0.presentationID == groupID && $0.sourceRef == destinationLocalRef && $0.targetRef == remoteRef
+            }) {
+                if existing.rules != currentDonor.rules || existing.url != currentDonor.url || existing.ssh != currentDonor.ssh || existing.name != currentDonor.name {
+                    existing.name = currentDonor.name
+                    existing.url = currentDonor.url
+                    existing.ssh = currentDonor.ssh
+                    if existing.rules != currentDonor.rules || existing.url != currentDonor.url {
+                        existing.rules = currentDonor.rules
+                        existing.rules.version = max(existing.rules.version + 1, currentDonor.rules.version)
+                        existing.epochID = UUID()
+                    }
+                    try await self.store.saveTarget(existing)
+                }
+                branchTarget = existing
+            } else {
+                let allEnabled = try await self.store.targets().filter(\.enabled)
+                let destinationKey = normalizedURL + "#" + remoteRef
+                if allEnabled.contains(where: { (try? TargetURL.normalized($0.url) + "#" + $0.targetRef) == destinationKey }) {
+                    throw BridgeError.invalid("此远端分支已由另一个启用目标管理")
+                }
+                let created = PublishTarget(
+                    repositoryID: currentDonor.repositoryID,
+                    name: currentDonor.name,
+                    url: currentDonor.url,
+                    sourceRef: destinationLocalRef,
+                    targetRef: remoteRef,
+                    enabled: false,
+                    rules: currentDonor.rules,
+                    ssh: currentDonor.ssh,
+                    groupID: groupID
+                )
+                try await self.store.saveTarget(created)
+                branchTarget = created
+            }
+            return try await self.analyzeUntrackedTargetLocked(target: branchTarget, repositories: scope, progress: progress)
+        }
+    }
+
     public func analyzeSync(targetID: UUID, selectedRepositoryIDs: [UUID]? = nil, progress: ProgressSink? = nil) async throws -> SyncPlan {
         let target = try await store.target(targetID)
         var repositories = try await (selectedRepositoryIDs ?? [target.repositoryID]).asyncMap { try await self.store.repository($0) }
         guard repositories.contains(where: { $0.id == target.repositoryID }) else { throw BridgeError.invalid("拉回目标所在仓库必须在选中工作区中") }
-        if !repositories.contains(where: { $0.id == target.repositoryID && $0.sourceRef == target.sourceRef }) {
+        let hasCheckpoint = try await store.checkpoint(target.id) != nil
+        if hasCheckpoint && !repositories.contains(where: { $0.id == target.repositoryID && $0.sourceRef == target.sourceRef }) {
             var record = try await store.repository(target.repositoryID); record.sourceRef = target.sourceRef; repositories.append(record)
         }
         let scope = repositories
-        return try await withLocks(scope.map(\.commonDirectory)) { try await self.analyzeSyncLocked(target: target, repositories: scope, progress: progress) }
+        return try await withLocks(scope.map(\.commonDirectory)) {
+            if try await self.store.checkpoint(target.id) == nil {
+                let normalizedURL = try TargetURL.normalized(target.url)
+                let siblings = try await self.store.targets(repositoryID: target.repositoryID).filter {
+                    $0.id != target.id && (try? TargetURL.normalized($0.url)) == normalizedURL
+                }
+                var hasSiblingCheckpoint = false
+                for sibling in siblings where try await self.store.checkpoint(sibling.id) != nil {
+                    hasSiblingCheckpoint = true; break
+                }
+                if hasSiblingCheckpoint {
+                    return try await self.analyzeUntrackedTargetLocked(target: target, repositories: scope, progress: progress)
+                }
+            }
+            return try await self.analyzeSyncLocked(target: target, repositories: scope, progress: progress)
+        }
     }
     private func analyzeSyncLocked(target: PublishTarget, repositories: [RepositoryRecord], progress: ProgressSink?) async throws -> SyncPlan {
         let snapshots = try await inspector.preflight(repositories, progress: progress)
@@ -173,6 +336,295 @@ extension BridgeEngine {
         }
     }
 
+    private func analyzeUntrackedTargetLocked(target: PublishTarget, repositories: [RepositoryRecord], progress: ProgressSink?) async throws -> SyncPlan {
+        let normalizedURL = try TargetURL.normalized(target.url)
+        let siblingTargets = try await store.targets(repositoryID: target.repositoryID).filter {
+            $0.id != target.id && (try? TargetURL.normalized($0.url)) == normalizedURL
+        }
+        var confirmedCandidates: [(target: PublishTarget, checkpoint: SyncCheckpoint, baseline: MappingEpoch)] = []
+        for sibling in siblingTargets {
+            if let cp = try await store.checkpoint(sibling.id) {
+                let baseline = try await store.epoch(cp.epochID)
+                if baseline.targetID == sibling.id, baseline.repositoryID == target.repositoryID,
+                   (try? TargetURL.normalized(baseline.url)) == normalizedURL {
+                    confirmedCandidates.append((sibling, cp, baseline))
+                }
+            }
+        }
+        guard !confirmedCandidates.isEmpty else {
+            throw BridgeError.mapping("此发布目标尚无已同步的基准分支；请先完成至少一个本机分支的首次发布，建立映射后再拉回远端新分支")
+        }
+        let preferredGroup = confirmedCandidates.filter { $0.target.presentationID == target.presentationID }
+        let basisPool = preferredGroup.isEmpty ? confirmedCandidates : preferredGroup
+        let referenceBaseline = basisPool.sorted { $0.checkpoint.updated > $1.checkpoint.updated }[0].baseline
+        let compatibleSiblings = basisPool.filter { $0.baseline.rules.hasSameExportIdentity(as: referenceBaseline.rules) }
+
+        var preflightScope = repositories
+        if let idx = preflightScope.firstIndex(where: { $0.id == target.repositoryID }) {
+            let checkGit = GitClient(path: preflightScope[idx].path, runner: runner)
+            if try await checkGit.oid(preflightScope[idx].sourceRef) == nil {
+                preflightScope[idx].sourceRef = compatibleSiblings[0].target.sourceRef
+            }
+        }
+        for entry in compatibleSiblings {
+            if !preflightScope.contains(where: { $0.id == target.repositoryID && $0.sourceRef == entry.target.sourceRef }) {
+                var siblingRepo = try await store.repository(target.repositoryID)
+                siblingRepo.sourceRef = entry.target.sourceRef
+                preflightScope.append(siblingRepo)
+            }
+        }
+        let snapshots = try await inspector.preflight(preflightScope, progress: progress)
+        let repository = try await store.repository(target.repositoryID)
+        guard let baseRepoSnapshot = snapshots.first(where: { $0.repositoryID == repository.id }) else {
+            throw BridgeError.invalid("缺少源工作区预检快照")
+        }
+        guard let author = repository.localAuthor, let committer = repository.localCommitter else {
+            throw BridgeError.invalid("请为此源仓库保存独立的本机 Author / Committer 默认身份")
+        }
+        try author.validate(); try committer.validate()
+
+        let id = UUID(), log = TaskLog(root: root, taskID: id, sink: progress)
+        try await store.saveTask(BridgeTask(id: id, repositoryID: repository.id, targetID: target.id, kind: "sync", state: .running, detail: "拉取远端新分支到隔离对象库并恢复身份"))
+        do {
+            log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "读取本机分支历史与已确认映射基线"))
+            let rawRepoGit = GitClient(path: repository.path, runner: runner)
+            let format = try await rawRepoGit.text(["rev-parse", "--show-object-format"])
+            let sourcePath = sourceURL(repository.id)
+            try await ensureBare(sourcePath, format: format)
+            let source = managedGit(sourcePath)
+            let localRefPairs = try await rawRepoGit.text(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"]).split(separator: "\n")
+            var localHeadsByRef: [String: String] = [:]
+            for line in localRefPairs {
+                let parts = line.split(separator: " ", maxSplits: 1)
+                if parts.count == 2 {
+                    let ref = String(parts[0]), oid = String(parts[1])
+                    try ObjectID.validate(oid)
+                    localHeadsByRef[ref] = oid
+                }
+            }
+            guard !localHeadsByRef.isEmpty else { throw BridgeError.invalid("源工作区尚无任何本地分支提交") }
+            _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", repository.path, "+refs/heads/*:refs/bridge/local-heads/\(id.uuidString)/*"])
+
+            var verifiedSources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)] = []
+            for entry in compatibleSiblings {
+                guard let siblingLocalHead = localHeadsByRef[entry.target.sourceRef] else {
+                    throw BridgeError.stale("基准分支 \(entry.target.sourceBranch) 在本机已不存在，请先核对已有分支同步状态")
+                }
+                try await validateCanonicalContinuity(entry.checkpoint, localHead: siblingLocalHead, source: source)
+                let siblingPublishPath = publishURL(entry.target, epochID: entry.baseline.id)
+                guard FileManager.default.fileExists(atPath: siblingPublishPath.appendingPathComponent("HEAD").path) else {
+                    throw BridgeError.mapping("基准分支的持久发布对象库丢失，请恢复同步备份")
+                }
+                let siblingPublishGit = managedGit(siblingPublishPath)
+                guard try await siblingPublishGit.oid(entry.checkpoint.remoteHead) == entry.checkpoint.remoteHead else {
+                    throw BridgeError.mapping("基准分支已确认发布对象缺失，请恢复完整同步备份")
+                }
+                verifiedSources.append((entry.checkpoint, entry.baseline, siblingPublishGit))
+            }
+
+            log.emit(ProgressEvent(taskID: id, stage: "准备认证", message: "读取此目标的 SSH / credential profile"))
+            let auth = try await ssh.prepare(target: target, source: repository, runner: runner)
+            let epoch = try await importEpochForUntrackedBranch(target: target, referenceBaseline: referenceBaseline)
+            let destinationPublishPath = publishURL(target, epochID: epoch.id)
+            try await ensureBare(destinationPublishPath, format: format)
+            let publish = managedGit(destinationPublishPath, authentication: auth)
+
+            for entry in verifiedSources {
+                _ = try await publish.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", entry.git.path, "\(entry.checkpoint.remoteHead):refs/bridge/donor/\(entry.baseline.id.uuidString)"])
+                _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", entry.git.path, "\(entry.checkpoint.remoteHead):refs/bridge/donor-remote/\(entry.baseline.id.uuidString)"])
+            }
+
+            log.emit(ProgressEvent(taskID: id, stage: "读取远端新分支", message: "查询 \(target.name) · \(target.targetBranch)"))
+            guard let remote = try await remoteHead(target, git: publish) else {
+                throw BridgeError.stale("远端分支 \(target.targetBranch) 已不存在")
+            }
+            log.emit(ProgressEvent(taskID: id, stage: "拉取远端对象", message: "下载 \(target.targetBranch) 到隔离对象库"))
+            try await fetchRemote(target, expected: remote, git: publish, ref: "refs/bridge/observed")
+            _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", destinationPublishPath.path, "+refs/bridge/observed:refs/bridge/remote/\(target.id.uuidString)/\(epoch.id.uuidString)"])
+
+            try await HistoryRewriteEngine(store: store).inheritCrossBranchConfirmedMappings(
+                from: verifiedSources,
+                into: epoch,
+                localBranchHeads: Array(localHeadsByRef.values),
+                sourceGit: source
+            )
+            let excludingRemoteHeads = Array(Set(verifiedSources.map { $0.checkpoint.remoteHead })).sorted()
+            log.emit(ProgressEvent(taskID: id, stage: "恢复远端分支身份", message: "复用已映射共同祖先，恢复新分支独有提交"))
+            let restored = try await HistoryRewriteEngine(store: store).restoreFromConfirmedAncestry(
+                remoteHead: remote,
+                excludingRemoteHeads: excludingRemoteHeads,
+                epoch: epoch,
+                git: source,
+                taskID: id,
+                progress: { log.emit($0) }
+            )
+
+            let allMappings = try await store.mappings(epochID: epoch.id)
+            let reverseMap = Dictionary(uniqueKeysWithValues: allMappings.map { ($0.published, $0) })
+            var bestForkRemoteOID: String?
+            var bestDistance = Int.max
+            for donorHead in excludingRemoteHeads {
+                let mbResult = try await publish.run(["merge-base", donorHead, remote])
+                if mbResult.exitCode == 0, !mbResult.text.isEmpty {
+                    let mb = mbResult.text
+                    try ObjectID.validate(mb)
+                    if reverseMap[mb] != nil {
+                        let dist = Int(try await publish.text(["rev-list", "--count", "\(mb)..\(remote)"])) ?? Int.max
+                        if dist < bestDistance {
+                            bestDistance = dist
+                            bestForkRemoteOID = mb
+                        }
+                    }
+                }
+            }
+            guard let forkRemoteOID = bestForkRemoteOID, let forkMapping = reverseMap[forkRemoteOID] else {
+                throw BridgeError.mapping("远端分支与本机已发布历史没有共同映射基线，停止自动接入")
+            }
+
+            let existingLocalOID = localHeadsByRef[target.sourceRef]
+            var targetSourceSnapshot = baseRepoSnapshot
+            targetSourceSnapshot.selectedRef = target.sourceRef
+            targetSourceSnapshot.selectedOID = existingLocalOID
+
+            let forkCheckpoint = SyncCheckpoint(
+                targetID: target.id,
+                epochID: epoch.id,
+                canonicalAnchor: forkMapping.canonical,
+                remoteHead: forkMapping.published,
+                localHeadAtSync: existingLocalOID ?? forkMapping.canonical,
+                tree: forkMapping.tree,
+                updated: Date(),
+                operation: "branch-fork-anchor"
+            )
+
+            let remoteNew = Int(try await publish.text(["rev-list", "--count", "\(forkMapping.published)..\(remote)"])) ?? restored.total
+            var outcome: SyncOutcome
+            var candidate: String?
+            var conflicts: [String] = []
+            var localNew = 0
+            var fromAnchor = 0
+            let comparisonBaseOID: String
+
+            if let localHead = existingLocalOID {
+                comparisonBaseOID = localHead
+                localNew = Int(try await source.text(["rev-list", "--count", "\(forkMapping.canonical)..\(localHead)"])) ?? 0
+                fromAnchor = localNew
+                if restored.head == localHead {
+                    outcome = remoteNew == 0 ? .noChanges : .alreadyIntegrated
+                } else if try await source.isAncestor(restored.head, localHead) {
+                    outcome = remoteNew == 0 ? .localOnly : .alreadyIntegrated
+                } else if try await source.isAncestor(localHead, restored.head) {
+                    outcome = .fastForward; candidate = restored.head
+                } else {
+                    let stagePath = stagingURL(id); try FileSystem.directory(stagePath.deletingLastPathComponent())
+                    _ = try await managedGit(root).checked(["clone", "--no-local", "--no-hardlinks", "--no-checkout", "--", sourcePath.path, stagePath.path])
+                    let checkoutConfig = try await checkoutConfiguration(repository)
+                    let stage = managedGit(stagePath, extraConfig: checkoutConfig)
+                    _ = try await stage.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", sourcePath.path, "\(restored.head):refs/bridge/restored"])
+                    for value in checkoutConfig { let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false); _ = try await stage.checked(["config", String(parts[0]), String(parts[1])]) }
+                    _ = try await stage.checked(["checkout", "-B", "preview", localHead])
+                    var merge = stage
+                    merge.environment = ["GIT_AUTHOR_NAME": author.name, "GIT_AUTHOR_EMAIL": author.email, "GIT_COMMITTER_NAME": committer.name, "GIT_COMMITTER_EMAIL": committer.email, "GIT_MERGE_AUTOEDIT": "no"]
+                    merge.extraConfig += ["commit.gpgSign=false", "merge.autoStash=false"]
+                    _ = try await stage.checked(["config", "user.name", committer.name]); _ = try await stage.checked(["config", "user.email", committer.email])
+                    let decoder = ProgressDecoder(taskID: id, sink: { log.emit($0) })
+                    let result = try await merge.run(["merge", "--no-ff", "--no-edit", "--no-stat", restored.head], timeout: 180, onOutput: { decoder.consume(stream: $0, data: $1) })
+                    decoder.finish()
+                    if result.exitCode == 0 {
+                        candidate = try await stage.oid("HEAD"); outcome = .mergeReady
+                        guard let candidate, try await stage.isAncestor(localHead, candidate), try await stage.isAncestor(restored.head, candidate) else { throw BridgeError.mapping("三方候选不包含计划的双方 tip") }
+                        _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", stagePath.path, "HEAD:refs/bridge/candidates/\(id.uuidString)"])
+                    } else {
+                        conflicts = try await stage.checked(["diff", "--name-only", "--diff-filter=U", "-z", "--no-ext-diff", "--"]).stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+                        if conflicts.isEmpty { _ = try result.checked() }
+                        outcome = .conflicts
+                    }
+                }
+            } else {
+                comparisonBaseOID = forkMapping.canonical
+                outcome = .createBranch
+                candidate = restored.head
+            }
+
+            let displayHead = candidate ?? restored.head
+            log.emit(ProgressEvent(taskID: id, stage: "生成差异预览", message: "统计新分支文件变化与身份恢复摘要"))
+            let files = try await source.checked(["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", comparisonBaseOID, displayHead, "--"]).stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+            let stat = try await source.text(["diff", "--stat", "--no-ext-diff", "--no-textconv", comparisonBaseOID, displayHead, "--"])
+            let remoteChanges = try await GitChangePreviews.files(from: forkMapping.published, to: remote, in: publish)
+            let localChanges = existingLocalOID != nil ? try await GitChangePreviews.files(from: forkMapping.canonical, to: comparisonBaseOID, in: source) : []
+            let applicationChanges = try await GitChangePreviews.files(from: comparisonBaseOID, to: displayHead, in: source)
+            try await inspector.revalidate(snapshots, repositories: preflightScope, progress: { log.emit($0) })
+            guard try await remoteHead(target, git: publish) == remote else { throw BridgeError.stale("远端新分支在预演过程中发生变化，请重新分析") }
+            guard (try await rawRepoGit.oid(target.sourceRef)) == existingLocalOID else {
+                throw BridgeError.stale("预演期间本机同名分支状态发生变化，请重新分析")
+            }
+
+            let plan = SyncPlan(
+                id: id,
+                target: target,
+                epochID: epoch.id,
+                snapshots: snapshots,
+                sourceSnapshot: targetSourceSnapshot,
+                checkpoint: forkCheckpoint,
+                authentication: auth,
+                remoteHead: remote,
+                restoredHead: restored.head,
+                candidateHead: candidate,
+                outcome: outcome,
+                localNewCommits: localNew,
+                localCommitsFromAnchor: fromAnchor,
+                remoteNewCommits: remoteNew,
+                changedFiles: files,
+                diffStat: Redactor.clean(stat),
+                conflicts: conflicts,
+                restore: restored,
+                mergeAuthor: author,
+                mergeCommitter: committer,
+                created: Date(),
+                remoteChanges: remoteChanges,
+                localChanges: localChanges,
+                applicationChanges: applicationChanges,
+                importRules: epoch.rules
+            )
+            try await store.savePlan(plan, id: id, kind: "sync")
+            if outcome == .noChanges || outcome == .alreadyIntegrated, let localHead = existingLocalOID {
+                let anchorObject = try await GitObjects.commit(restored.head, in: source)
+                let confirmed = SyncCheckpoint(targetID: target.id, epochID: epoch.id, canonicalAnchor: restored.head, remoteHead: remote, localHeadAtSync: localHead, tree: anchorObject.tree, updated: Date(), operation: "checked-integrated")
+                try await store.activateImportedBranchTarget(target, checkpoint: confirmed)
+            }
+            _ = try await updateTask(id, state: plan.canApply || outcome == .conflicts ? .prepared : .succeeded, detail: outcome.label)
+            log.emit(ProgressEvent(taskID: id, stage: "预演结束", message: "\(outcome.label) · 远端新分支提交 \(remoteNew)"))
+            return plan
+        } catch {
+            _ = try await updateTask(id, state: Task.isCancelled ? .cancelled : .failed, detail: error.localizedDescription)
+            log.emit(ProgressEvent(taskID: id, stage: "分析停止", message: error.localizedDescription))
+            throw error
+        }
+    }
+
+    private func importEpochForUntrackedBranch(target: PublishTarget, referenceBaseline: MappingEpoch) async throws -> MappingEpoch {
+        if referenceBaseline.rules.hasSameExportIdentity(as: target.rules) {
+            let epoch = try await store.epoch(target.epochID)
+            guard epoch.targetID == target.id, epoch.repositoryID == target.repositoryID, epoch.rules == target.rules else {
+                throw BridgeError.mapping("新分支导入版本与目标配置不一致")
+            }
+            return epoch
+        }
+        var importTarget = target
+        importTarget.epochID = UUID()
+        importTarget.url = referenceBaseline.url
+        importTarget.rules.author = referenceBaseline.rules.author
+        importTarget.rules.committer = referenceBaseline.rules.committer
+        importTarget.rules.coAuthors = referenceBaseline.rules.coAuthors
+        if let existing = try await store.epochs(targetID: target.id).first(where: {
+            $0.repositoryID == target.repositoryID && $0.url == importTarget.url &&
+            $0.sourceRef == target.sourceRef && $0.targetRef == target.targetRef && $0.rules == importTarget.rules
+        }) { return existing }
+        let epoch = MappingEpoch(target: importTarget)
+        try await store.saveEpoch(epoch)
+        return epoch
+    }
+
     private func importEpoch(target: PublishTarget, baseline: MappingEpoch) async throws -> MappingEpoch {
         guard !baseline.rules.hasSameImportIdentity(as: target.rules) else { return baseline }
         if baseline.rules.hasSameExportIdentity(as: target.rules) {
@@ -200,8 +652,14 @@ extension BridgeEngine {
     }
 
     func validateSyncPlanConfiguration(_ plan: SyncPlan) async throws {
-        guard try await store.target(plan.target.id) == plan.target, try await store.checkpoint(plan.target.id) == plan.checkpoint else {
+        guard try await store.target(plan.target.id) == plan.target else {
             throw BridgeError.stale("目标/规则或基线已改变，请重新预演")
+        }
+        let storedCheckpoint = try await store.checkpoint(plan.target.id)
+        if storedCheckpoint != plan.checkpoint {
+            guard storedCheckpoint == nil && plan.checkpoint.operation == "branch-fork-anchor" else {
+                throw BridgeError.stale("目标/规则或基线已改变，请重新预演")
+            }
         }
         let epoch = try await store.epoch(plan.epochID)
         guard epoch.targetID == plan.target.id, epoch.repositoryID == plan.target.repositoryID,
@@ -227,7 +685,8 @@ extension BridgeEngine {
     }
     public func readSyncDiff(planID: UUID, file: String? = nil) async throws -> String {
         let plan: SyncPlan = try await store.plan(SyncPlan.self, id: planID)
-        var args = ["diff", "--no-ext-diff", "--no-textconv", plan.sourceSnapshot.selectedOID!, plan.candidateHead ?? plan.restoredHead, "--"]
+        let baseOID = plan.sourceSnapshot.selectedOID ?? plan.checkpoint.canonicalAnchor
+        var args = ["diff", "--no-ext-diff", "--no-textconv", baseOID, plan.candidateHead ?? plan.restoredHead, "--"]
         if let file { args.append(file) }
         return Redactor.clean(try await managedGit(sourceURL(plan.target.repositoryID)).text(args))
     }

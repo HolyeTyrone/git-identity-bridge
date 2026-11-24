@@ -198,6 +198,20 @@ public actor BridgeStore {
             try saveCheckpoint(confirmed)
         }
     }
+    func activateImportedBranchTarget(_ expectedTarget: PublishTarget, checkpoint confirmed: SyncCheckpoint) throws {
+        try connection.transaction {
+            guard try target(expectedTarget.id) == expectedTarget, try checkpoint(expectedTarget.id) == nil else {
+                throw BridgeError.stale("新分支目标配置或基线已改变；请重新分析后再应用")
+            }
+            guard confirmed.targetID == expectedTarget.id else {
+                throw BridgeError.mapping("新分支基线与目标 ID 不一致")
+            }
+            var activated = expectedTarget
+            activated.enabled = true
+            try connection.execute("UPDATE targets SET json=? WHERE id=?", values: [try Codec.encode(activated), Self.key(activated.id)])
+            try saveCheckpoint(confirmed)
+        }
+    }
     public func saveTask(_ task: BridgeTask) throws {
         var safeTask = task; safeTask.detail = Redactor.clean(task.detail)
         try connection.execute("INSERT INTO tasks(id,repository_id,json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", values: [Self.key(task.id), Self.key(task.repositoryID), try Codec.encode(safeTask)])

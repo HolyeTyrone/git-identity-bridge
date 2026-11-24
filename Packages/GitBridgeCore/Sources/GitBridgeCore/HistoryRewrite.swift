@@ -177,4 +177,133 @@ public struct HistoryRewriteEngine: Sendable {
         }
         try await store.saveMappings(inherited)
     }
+
+    func inheritCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], into epoch: MappingEpoch, localBranchHeads: [String], sourceGit: GitClient) async throws {
+        guard !sources.isEmpty, !localBranchHeads.isEmpty else {
+            throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步基线")
+        }
+        for head in localBranchHeads { try ObjectID.validate(head) }
+        let localIDs = Set(try await sourceGit.text(["rev-list", "--topo-order"] + Array(Set(localBranchHeads)).sorted() + ["--"]).split(separator: "\n").map(String.init))
+        var collectedByPublished: [String: CommitMapping] = [:]
+        var collectedByCanonical: [String: CommitMapping] = [:]
+
+        for entry in sources {
+            let checkpoint = entry.checkpoint, baseline = entry.baseline
+            guard baseline.repositoryID == epoch.repositoryID,
+                  try TargetURL.normalized(baseline.url) == TargetURL.normalized(epoch.url),
+                  baseline.rules.hasSameExportIdentity(as: epoch.rules) else {
+                throw BridgeError.mapping("跨分支继承要求同一仓库、同一目标 URL 与一致的导出身份规则")
+            }
+            let previous = try await store.mappings(epochID: baseline.id)
+            let reverse = Dictionary(uniqueKeysWithValues: previous.map { ($0.published, $0) })
+            guard let anchor = reverse[checkpoint.remoteHead], anchor.canonical == checkpoint.canonicalAnchor, anchor.tree == checkpoint.tree else {
+                throw BridgeError.mapping("基准分支缺少精确 checkpoint anchor")
+            }
+            let ids = try await GitObjects.commits(checkpoint.remoteHead, in: entry.git)
+            let confirmed = try ids.map { oid -> CommitMapping in
+                guard let map = reverse[oid], map.epochID == baseline.id, localIDs.contains(map.canonical) else {
+                    throw BridgeError.mapping("已确认基准分支缺少本机祖先或精确映射，停止恢复远端新分支")
+                }
+                return map
+            }
+            for start in stride(from: 0, to: confirmed.count, by: 128) {
+                try Task.checkCancellation()
+                let chunk = Array(confirmed[start..<min(start + 128, confirmed.count)])
+                let canonicalObjects = try await GitObjects.batch(chunk.map(\.canonical), in: sourceGit)
+                let publishedObjects = try await GitObjects.batch(chunk.map(\.published), in: entry.git)
+                for index in chunk.indices {
+                    var map = chunk[index]
+                    let canonical = try CommitObject(data: canonicalObjects[index].data)
+                    let published = try CommitObject(data: publishedObjects[index].data)
+                    let expectedParents = try published.parents.map { parent -> String in
+                        guard let known = reverse[parent] else { throw BridgeError.mapping("基准历史存在未知 parent，停止继承") }
+                        return known.canonical
+                    }
+                    guard canonicalObjects[index].type == "commit", publishedObjects[index].type == "commit",
+                          canonical.tree == map.tree, published.tree == map.tree,
+                          canonical.parents == map.canonicalParents, published.parents == map.publishedParents,
+                          canonical.parents == expectedParents else {
+                        throw BridgeError.mapping("基准映射的真实 tree 或 parent 不一致，停止继承")
+                    }
+                    map.epochID = epoch.id
+                    if let existing = collectedByPublished[map.published], existing.canonical != map.canonical {
+                        throw BridgeError.mapping("跨分支基准存在反向映射歧义：\(map.published)")
+                    }
+                    if let existing = collectedByCanonical[map.canonical], existing.published != map.published {
+                        throw BridgeError.mapping("跨分支基准存在正向映射歧义：\(map.canonical)")
+                    }
+                    collectedByPublished[map.published] = map
+                    collectedByCanonical[map.canonical] = map
+                }
+            }
+        }
+        let sorted = collectedByPublished.values.sorted { $0.published < $1.published }
+        try await store.saveMappings(sorted)
+    }
+
+    public func restoreFromConfirmedAncestry(remoteHead: String, excludingRemoteHeads: [String], epoch: MappingEpoch, git: GitClient, taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {
+        let existing = try await store.mappings(epochID: epoch.id)
+        var reverse = Dictionary(uniqueKeysWithValues: existing.map { ($0.published, $0) })
+        var canonical = Dictionary(uniqueKeysWithValues: existing.map { ($0.canonical, $0.published) })
+        for head in excludingRemoteHeads {
+            guard reverse[head] != nil else { throw BridgeError.mapping("基准分支的远端 anchor 未写入目标映射版本") }
+        }
+        let ids = try await GitObjects.commits(remoteHead, excludingMany: excludingRemoteHeads, in: git)
+        var summary = RewriteSummary(head: "", total: ids.count, created: 0, reused: 0, identityChanges: 0, signaturesRemoved: 0, identityExamples: [])
+        var identityPreview = IdentityPreviewAccumulator()
+        for start in stride(from: 0, to: ids.count, by: 128) {
+            try Task.checkCancellation()
+            var pending: [CommitMapping] = []
+            let objects = try await GitObjects.batch(Array(ids[start..<min(start + 128, ids.count)]), in: git)
+            let reused = try Dictionary(uniqueKeysWithValues: await GitObjects.batch(objects.compactMap { reverse[$0.oid]?.canonical }, in: git).map { object in
+                guard object.type == "commit" else { throw BridgeError.mapping("导入 map 指向非 commit 对象") }
+                return (object.oid, try CommitObject(data: object.data))
+            })
+            for object in objects {
+                let commit = try CommitObject(data: object.data)
+                if (summary.commitPreviews?.count ?? 0) < 30 {
+                    if summary.commitPreviews == nil { summary.commitPreviews = [] }
+                    summary.commitPreviews?.append(CommitPreview(oid: object.oid, commit: commit))
+                }
+                let parents = try commit.parents.map { oid -> String in
+                    guard let known = reverse[oid] else { throw BridgeError.mapping("远端新分支包含未知 parent（不是已同步本机分支的衍生提交）：\(oid)") }
+                    return known.canonical
+                }
+                if let known = reverse[object.oid] {
+                    let original = reused[known.canonical]!
+                    guard known.tree == commit.tree, known.publishedParents == commit.parents, known.canonicalParents == parents,
+                          original.tree == commit.tree, original.parents == parents else { throw BridgeError.mapping("导入 map 与真实对象的 parent/tree 不一致") }
+                    identityPreview.record(.author, from: commit.author.identity, to: original.author.identity)
+                    identityPreview.record(.committer, from: commit.committer.identity, to: original.committer.identity)
+                    identityPreview.recordCoAuthors(from: commit, to: original)
+                    summary.reused += 1; continue
+                }
+                guard !commit.parents.isEmpty else { throw BridgeError.mapping("远端分支存在独立根提交，没有可验证的本机历史基线") }
+                let rewritten = try commit.rewrite(author: epoch.rules.importAuthor, committer: epoch.rules.importCommitter, parents: parents, coAuthors: epoch.rules.importCoAuthors)
+                let rewrittenObject = try CommitObject(data: rewritten.data)
+                identityPreview.record(.author, from: commit.author.identity, to: rewrittenObject.author.identity)
+                identityPreview.record(.committer, from: commit.committer.identity, to: rewrittenObject.committer.identity)
+                identityPreview.recordCoAuthors(from: commit, to: rewrittenObject)
+                let restored = try await GitObjects.writeCommit(rewritten.data, in: git)
+                if let other = canonical[restored], other != object.oid { throw BridgeError.mapping("导入身份映射发生多对一，无法唯一恢复") }
+                let map = CommitMapping(epochID: epoch.id, canonical: restored, published: object.oid, tree: commit.tree,
+                                        canonicalParents: parents, publishedParents: commit.parents, direction: "import", provenance: "observed-remote-branch")
+                reverse[object.oid] = map; canonical[restored] = object.oid; pending.append(map)
+                summary.created += 1; summary.signaturesRemoved += rewritten.signaturesRemoved
+                if rewritten.changedIdentity { summary.identityChanges += 1 }
+                if summary.identityExamples.count < 8 {
+                    summary.identityExamples.append("\(object.oid.prefix(10)) → \(restored.prefix(10))：\(commit.author.identity.display) → \(epoch.rules.importAuthor.apply(commit.author.identity).display)")
+                }
+            }
+            try await store.saveMappings(pending)
+            progress?(ProgressEvent(taskID: taskID, stage: "恢复远端分支身份", message: "\(min(start + 128, ids.count))/\(ids.count) 个新增节点", fraction: ids.isEmpty ? nil : Double(min(start + 128, ids.count)) / Double(ids.count)))
+        }
+        guard let tip = reverse[remoteHead], try await git.oid(tip.canonical) == tip.canonical else { throw BridgeError.mapping("恢复后的新分支 canonical tip 缺失") }
+        summary.head = tip.canonical
+        summary.identityPreview = identityPreview.transitions
+        summary.commitPreviews = summary.commitPreviews ?? []
+        _ = try await git.checked(["update-ref", "refs/bridge/imported/\(epoch.id.uuidString)", tip.canonical])
+        _ = try await git.checked(["fsck", "--connectivity-only", "--no-dangling", tip.canonical])
+        return summary
+    }
 }
