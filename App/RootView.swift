@@ -98,11 +98,6 @@ struct TaskCenterHost: View {
     var body: some View { ContentUnavailableView("任务与恢复", systemImage: "list.bullet") }
 }
 
-struct SendHost: View {
-    let flow: SendFlow
-    var body: some View { ContentUnavailableView("交出", systemImage: "arrow.up.circle").frame(width: 480, height: 300) }
-}
-
 struct ReceiveHost: View {
     let flow: ReceiveFlow
     var body: some View { ContentUnavailableView("取回", systemImage: "arrow.down.circle").frame(width: 480, height: 300) }
