@@ -1,0 +1,297 @@
+import SwiftUI
+import GitBridgeCore
+import GitBridgeWorkflow
+
+struct HandoffSettingsHost: View {
+    @Environment(AppState.self) private var app
+    let scope: HandoffScope
+    let peerID: UUID
+    let thenSend: Bool
+    var body: some View {
+        HandoffSettingsSheet(form: HandoffSettingsForm(scope: scope, peerID: peerID, library: app.library), thenSend: thenSend)
+    }
+}
+
+/// Scope × peer settings: defaults on top (copied from the peer the first time), one row per repository.
+struct HandoffSettingsSheet: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var form: HandoffSettingsForm
+    let thenSend: Bool
+    @State private var presets = IdentityPresetStore()
+    @State private var loaded = false
+    @State private var error: String?
+    @State private var migrations: [RepositoryRecord]?
+    @State private var advanced: AdvancedTarget?
+    @State private var identityFor: AdvancedTarget?
+    @State private var checking = false
+    @State private var trust: HostTrustPlan?
+
+    struct AdvancedTarget: Identifiable { var id: UUID }
+
+    init(form: HandoffSettingsForm, thenSend: Bool) {
+        _form = State(initialValue: form)
+        self.thenSend = thenSend
+    }
+
+    private var peerName: String { form.peer?.name ?? "另一台电脑" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("交接设置 · \(scopeName) → \(peerName)").font(.title3.weight(.semibold))
+            if !loaded {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+            } else if form.defaults != nil {
+                defaultsSection
+                Divider()
+                rowsSection
+            }
+            if let migrations, !migrations.isEmpty {
+                Label("下次交给 \(peerName) 需要覆盖确认：\(migrations.map(\.name).joined(separator: "、"))", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("migration-notice")
+            }
+            ErrorLine(text: error)
+            HStack {
+                Button(checking ? "检查中…" : "检查连接") { check() }
+                    .disabled(form.hasUnsavedChanges || checking || !loaded)
+                    .help(form.hasUnsavedChanges ? "先保存再检查" : "只读检查每个仓库的地址和 SSH")
+                    .accessibilityIdentifier("handoff-check-connection")
+                Spacer()
+                if migrations?.isEmpty == false {
+                    Button("完成") { dismiss() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("handoff-done")
+                } else {
+                    Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("保存") { save() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!loaded || !form.canSave || app.tasks.isBusy)
+                        .accessibilityIdentifier("handoff-save")
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 960, minHeight: 600)
+        .task { await load() }
+        .sheet(item: $advanced) { target in HandoffAdvancedPanel(form: form, repositoryID: target.id) }
+        .sheet(item: $identityFor) { target in LocalIdentitySheet(form: form, repositoryID: target.id) }
+        .sheet(item: $trust) { plan in HostTrustSheet(plan: plan) }
+    }
+
+    private var scopeName: String {
+        switch form.scope {
+        case .project(let id): app.library.projects.first { $0.id == id }?.name ?? "项目"
+        case .repository(let id): app.library.repositories.first { $0.id == id }?.name ?? "仓库"
+        }
+    }
+
+    private var settings: Binding<HandoffSettings> {
+        Binding(get: { form.defaults?.settings ?? HandoffSettings(author: Identity(name: "", email: "")) }, set: { form.defaults?.settings = $0 })
+    }
+
+    private var defaultsSection: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            GridRow { Text("\(peerName) 上的作者"); IdentityFields(identity: settings.author, identifier: "defaults-author", presets: presets.saved) }
+            GridRow {
+                Text("")
+                Toggle("提交者同作者", isOn: Binding(get: { settings.wrappedValue.committer == nil },
+                                                set: { settings.wrappedValue.committer = $0 ? nil : settings.wrappedValue.author }))
+            }
+            if settings.wrappedValue.committer != nil {
+                GridRow {
+                    Text("提交者")
+                    IdentityFields(identity: Binding(get: { settings.wrappedValue.committer ?? settings.wrappedValue.author }, set: { settings.wrappedValue.committer = $0 }),
+                                   identifier: "defaults-committer")
+                }
+            }
+            GridRow {
+                Text("取回时还原为")
+                RestorePicker(selection: Binding(get: { settings.wrappedValue.restore }, set: { settings.wrappedValue.restore = $0 ?? .localDefault }),
+                              identifier: "defaults-restore")
+            }
+            GridRow {
+                Text("地址模板")
+                TextField("git@host:team/{仓库名}.git", text: Binding(get: { Presentation.displayTemplate(settings.wrappedValue.urlTemplate) },
+                                                                     set: { settings.wrappedValue.urlTemplate = Presentation.storedTemplate($0) }))
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("defaults-url-template")
+            }
+            GridRow { Text("SSH"); SSHKeyPicker(profile: settings.ssh, engine: app.engine, identifier: "defaults-ssh") }
+        }
+    }
+
+    private var rowsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("参与").frame(width: 34, alignment: .leading)
+                Text("仓库").frame(width: 140, alignment: .leading)
+                Text("\(peerName) 上的地址").frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
+                Text("分支").frame(width: 90, alignment: .leading)
+                Text("\(peerName) 上的作者").frame(width: 150, alignment: .leading)
+                Text("连接").frame(width: 110, alignment: .leading)
+                Text("").frame(width: 60)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(form.rows.indices, id: \.self) { index in row(index) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ index: Int) -> some View {
+        let row = form.rows[index], name = row.repository.name
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Toggle("", isOn: Binding(get: { form.rows[index].draft.participates }, set: { form.rows[index].draft.participates = $0 }))
+                    .labelsHidden().toggleStyle(.checkbox).frame(width: 34, alignment: .leading)
+                    .accessibilityIdentifier("handoff-participate-\(name)")
+                Text(name).lineLimit(1).frame(width: 140, alignment: .leading)
+                HStack(spacing: 2) {
+                    TextField(form.defaults?.settings.expandURL(repositoryName: name) ?? "地址",
+                              text: Binding(get: { form.rows[index].draft.url ?? "" }, set: { form.rows[index].draft.url = $0.isEmpty ? nil : $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .foregroundStyle(row.draft.url == nil ? Color.primary : Color.purple)
+                        .accessibilityIdentifier("handoff-url-\(name)")
+                    Menu {
+                        Button("使用地址模板") { form.rows[index].draft.url = nil }
+                        if !row.sourceRemoteURLs.isEmpty {
+                            Menu("从源 remote 填入") {
+                                ForEach(row.sourceRemoteURLs, id: \.self) { url in Button(Redactor.clean(url)) { form.rows[index].draft.url = url } }
+                            }
+                        }
+                        Button("选择本机 bare 仓库…") {
+                            if let url = AppActions.chooseFolders(title: "选择本机 bare 仓库", multiple: false).first { form.rows[index].draft.url = url.path }
+                        }
+                    } label: { Image(systemName: "chevron.down") }
+                    .menuStyle(.borderlessButton).fixedSize()
+                }
+                .frame(minWidth: 280, maxWidth: .infinity)
+                Text(branchSummary(row)).lineLimit(1).frame(width: 90, alignment: .leading)
+                Text(authorSummary(row)).lineLimit(1).frame(width: 150, alignment: .leading)
+                    .foregroundStyle(row.draft.exportRules == nil ? Color.primary : Color.purple)
+                connection(row).frame(width: 110, alignment: .leading)
+                Button("高级…") { advanced = AdvancedTarget(id: row.id) }
+                    .frame(width: 60)
+                    .accessibilityIdentifier("handoff-advanced-\(name)")
+            }
+            if let problem = form.problems[row.id] {
+                HStack(spacing: 8) {
+                    Text(problem).font(.caption).foregroundStyle(.red)
+                    if problem == "缺少本机身份" {
+                        Button("设置本机身份") { identityFor = AdvancedTarget(id: row.id) }.controlSize(.small)
+                    }
+                }
+                .padding(.leading, 44)
+            }
+        }
+        .opacity(row.draft.participates ? 1 : 0.55)
+    }
+
+    private func branchSummary(_ row: HandoffRow) -> String {
+        guard row.draft.participates else { return "—" }
+        if row.draft.branchMode == .all { return "全部" }
+        if row.draft.selectedBranches.count == 1 { return Presentation.branch(row.draft.selectedBranches[0]) }
+        return "\(row.draft.selectedBranches.count) 个分支"
+    }
+
+    private func authorSummary(_ row: HandoffRow) -> String {
+        guard let rules = row.draft.exportRules else { return form.defaults?.settings.author.name ?? "" }
+        switch rules.author {
+        case .unify(let identity): return identity.name
+        case .mapping: return "逐个映射"
+        case .preserve: return "保留"
+        }
+    }
+
+    @ViewBuilder private func connection(_ row: HandoffRow) -> some View {
+        if let failure = form.connectionErrors[row.id] {
+            HStack(spacing: 4) {
+                Text("连接失败").foregroundStyle(.red).help(failure)
+                if isSSH(row) { Button("核对主机指纹…") { verifyHost(row) }.controlSize(.small).buttonStyle(.link) }
+            }
+        } else if let result = form.diagnostics[row.id] {
+            Text(result.readAccess ? "可以读取" : "无法读取").foregroundStyle(result.readAccess ? Color.green : Color.red)
+                .help(([result.detail] + result.acceptedFingerprints).joined(separator: "\n"))
+        } else {
+            Text("—").foregroundStyle(.secondary)
+        }
+    }
+
+    private func isSSH(_ row: HandoffRow) -> Bool {
+        guard let url = form.effectiveURL(row), case .ssh? = try? TargetURL.parse(url) else { return false }
+        return true
+    }
+
+    private func verifyHost(_ row: HandoffRow) {
+        guard let peer = form.peer, let target = app.library.targets(repositoryID: row.id, peer: peer).first(where: \.enabled) else { return }
+        Task {
+            do { trust = try await app.engine.ssh.scanHost(target: target) }
+            catch { self.error = Redactor.clean(error.localizedDescription) }
+        }
+    }
+
+    private func load() async {
+        do { try await form.load() } catch { self.error = Redactor.clean(error.localizedDescription) }
+        loaded = true
+    }
+
+    private func check() {
+        checking = true
+        Task { await form.checkConnections(); checking = false }
+    }
+
+    private func save() {
+        error = nil
+        Task {
+            let ok = await app.tasks.perform("保存交接设置") { self.migrations = try await form.save() }
+            guard ok else { error = app.tasks.lastError; app.tasks.clearError(); return }
+            if thenSend { app.startSend() }
+            else if migrations?.isEmpty ?? true { dismiss() }
+        }
+    }
+}
+
+/// 「设置本机身份」 from a settings row whose restore uses the local identity.
+struct LocalIdentitySheet: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let form: HandoffSettingsForm
+    let repositoryID: UUID
+    @State private var author = Identity(name: "", email: "")
+    @State private var committer = Identity(name: "", email: "")
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("本机身份 · \(form.rows.first { $0.id == repositoryID }?.repository.name ?? "")").font(.title3.weight(.semibold))
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "local-author") }
+                GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "local-committer") }
+            }
+            ErrorLine(text: error)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    Task {
+                        do {
+                            try author.validate(); try committer.validate()
+                            try await form.setLocalIdentity(repositoryID: repositoryID, author: author, committer: committer)
+                            dismiss()
+                        } catch { self.error = Redactor.clean(error.localizedDescription) }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("local-identity-save")
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onAppear {
+            let inspection = app.library.inspections[repositoryID]
+            author = inspection?.author ?? author
+            committer = inspection?.committer ?? inspection?.author ?? committer
+        }
+    }
+}

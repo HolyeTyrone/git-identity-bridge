@@ -94,25 +94,8 @@ struct RepositoryDetailHost: View {
     var body: some View { ContentUnavailableView("仓库详情", systemImage: "folder") }
 }
 
-struct PeerHost: View {
-    let peerID: UUID
-    var body: some View { ContentUnavailableView("电脑档案", systemImage: "laptopcomputer") }
-}
-
 struct TaskCenterHost: View {
     var body: some View { ContentUnavailableView("任务与恢复", systemImage: "list.bullet") }
-}
-
-struct AddPeerHost: View {
-    let then: HandoffScope?
-    var body: some View { ContentUnavailableView("添加电脑", systemImage: "laptopcomputer").frame(width: 480, height: 300) }
-}
-
-struct HandoffSettingsHost: View {
-    let scope: HandoffScope
-    let peerID: UUID
-    let thenSend: Bool
-    var body: some View { ContentUnavailableView("交接设置", systemImage: "slider.horizontal.3").frame(width: 480, height: 300) }
 }
 
 struct SendHost: View {
