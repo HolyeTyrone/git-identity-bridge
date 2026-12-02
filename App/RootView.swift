@@ -89,11 +89,6 @@ struct SheetHost: View {
 }
 
 // Pages that later tasks fill in.
-struct RepositoryDetailHost: View {
-    let repositoryID: UUID
-    var body: some View { ContentUnavailableView("仓库详情", systemImage: "folder") }
-}
-
 struct TaskCenterHost: View {
     var body: some View { ContentUnavailableView("任务与恢复", systemImage: "list.bullet") }
 }
