@@ -50,6 +50,14 @@ private final class SQLiteConnection: @unchecked Sendable {
     func error() -> BridgeError { .persistence("SQLite：\(Redactor.clean(String(cString: sqlite3_errmsg(db))))") }
 }
 
+/// A plan row written inside another store transaction.
+struct StoredPlan: Sendable {
+    let id: UUID
+    let kind: String
+    let json: Data
+    init<T: Encodable>(_ value: T, id: UUID, kind: String) throws { self.id = id; self.kind = kind; json = try Codec.encode(value) }
+}
+
 public actor BridgeStore {
     public nonisolated let path: String
     private let connection: SQLiteConnection
@@ -112,14 +120,26 @@ public actor BridgeStore {
         try saveTargets([target])
     }
     public func saveTargets(_ targets: [PublishTarget]) throws {
+        try connection.transaction { try writeTargetRows(targets) }
+    }
+    /// Optional repository record, targets (with their epochs) and plan rows in one transaction.
+    func saveConfiguration(repository: RepositoryRecord? = nil, targets: [PublishTarget], plans: [StoredPlan]) throws {
         try connection.transaction {
-            for target in targets {
-                if let row = try connection.rows("SELECT json FROM targets WHERE id=?", values: [Self.key(target.id)]).first {
-                    guard try Codec.decode(PublishTarget.self, row[0]).repositoryID == target.repositoryID else { throw BridgeError.mapping("target 的 repositoryID 不可变") }
-                }
-                try connection.execute("INSERT INTO targets(id,repository_id,json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", values: [Self.key(target.id), Self.key(target.repositoryID), try Codec.encode(target)])
-                try saveEpoch(MappingEpoch(target: target))
+            if let repository { try saveRepository(repository) }
+            try writeTargetRows(targets)
+            for plan in plans { try writePlanRow(plan) }
+        }
+    }
+    func writePlanRow(_ plan: StoredPlan) throws {
+        try connection.execute("INSERT INTO plans(id,kind,json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,json=excluded.json", values: [Self.key(plan.id), Data(plan.kind.utf8), plan.json])
+    }
+    private func writeTargetRows(_ targets: [PublishTarget]) throws {
+        for target in targets {
+            if let row = try connection.rows("SELECT json FROM targets WHERE id=?", values: [Self.key(target.id)]).first {
+                guard try Codec.decode(PublishTarget.self, row[0]).repositoryID == target.repositoryID else { throw BridgeError.mapping("target 的 repositoryID 不可变") }
             }
+            try connection.execute("INSERT INTO targets(id,repository_id,json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", values: [Self.key(target.id), Self.key(target.repositoryID), try Codec.encode(target)])
+            try saveEpoch(MappingEpoch(target: target))
         }
     }
     public func epoch(_ id: UUID) throws -> MappingEpoch {

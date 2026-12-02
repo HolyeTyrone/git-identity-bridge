@@ -66,20 +66,32 @@ public actor BridgeEngine {
         (try await saveTargets([proposed]))[0]
     }
     public func saveTargets(_ proposed: [PublishTarget]) async throws -> [PublishTarget] {
-        guard !proposed.isEmpty, Set(proposed.map(\.id)).count == proposed.count else { throw BridgeError.invalid("发布配置为空或包含重复记录") }
+        guard !proposed.isEmpty else { throw BridgeError.invalid("发布配置为空或包含重复记录") }
+        try await validateTargetDrafts(proposed)
         let repositories = try await Array(Set(proposed.map(\.repositoryID))).asyncMap { try await self.store.repository($0) }
+        return try await withLocks(repositories.map(\.commonDirectory) + ["configuration"]) {
+            let updated = try await self.resolveTargets(proposed)
+            try await self.store.saveTargets(updated); return updated
+        }
+    }
+    /// Checks that need no lock: unique ids, URL, rules, name and refs.
+    func validateTargetDrafts(_ proposed: [PublishTarget]) async throws {
+        guard Set(proposed.map(\.id)).count == proposed.count else { throw BridgeError.invalid("发布配置为空或包含重复记录") }
         for target in proposed {
             _ = try TargetURL.parse(target.url); try target.rules.validate()
             guard !target.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw BridgeError.invalid("请填写发布目标名称") }
             try await validateRef(target.sourceRef); try await validateRef(target.targetRef)
         }
-        return try await withLocks(repositories.map(\.commonDirectory) + ["configuration"]) {
-            let existing = try await self.store.targets()
-            var updated: [PublishTarget] = []
-            for var target in proposed {
+    }
+    /// Caller holds the configuration and repository locks: fills key fingerprints, bumps epochs
+    /// for URL/ref/rule changes and checks group consistency. Writes nothing.
+    func resolveTargets(_ proposed: [PublishTarget]) async throws -> [PublishTarget] {
+        let existing = try await store.targets()
+        var updated: [PublishTarget] = []
+        for var target in proposed {
             if case .ssh = try TargetURL.parse(target.url), target.ssh.mode == .fixed {
                 guard let path = target.ssh.keyPath else { throw BridgeError.invalid("固定 profile 需要选择 key 或 agent 公钥") }
-                let candidate = try await self.ssh.publicCandidate(path: path)
+                let candidate = try await ssh.publicCandidate(path: path)
                 target.ssh.publicFingerprint = candidate.fingerprint
             }
             if let old = existing.first(where: { $0.id == target.id }) {
@@ -90,23 +102,22 @@ public actor BridgeEngine {
             }
             if target.ssh.mode == .automatic { target.ssh.keyPath = nil; target.ssh.publicFingerprint = nil }
             updated.append(target)
-            }
-            let merged = existing.filter { old in !updated.contains { $0.id == old.id } } + updated
-            var groupBranches: Set<String> = [], destinations: Set<String> = []
-            var groupRepositories: [UUID: UUID] = [:]
-            for target in merged {
-                if let groupID = target.groupID {
-                    if let repositoryID = groupRepositories[groupID], repositoryID != target.repositoryID { throw BridgeError.invalid("一个发布目标不能跨多个源工作区") }
-                    groupRepositories[groupID] = target.repositoryID
-                    guard groupBranches.insert(groupID.uuidString + "#" + target.sourceRef).inserted else { throw BridgeError.invalid("一个发布目标不能重复选择同一源分支") }
-                }
-                if target.enabled, let groupID = target.groupID {
-                    let destination = groupID.uuidString + "#" + (try TargetURL.normalized(target.url)) + "#" + target.targetRef
-                    guard destinations.insert(destination).inserted else { throw BridgeError.invalid("一个发布目标的两个分支指向同一远端分支，请调整目标分支名") }
-                }
-            }
-            try await self.store.saveTargets(updated); return updated
         }
+        let merged = existing.filter { old in !updated.contains { $0.id == old.id } } + updated
+        var groupBranches: Set<String> = [], destinations: Set<String> = []
+        var groupRepositories: [UUID: UUID] = [:]
+        for target in merged {
+            if let groupID = target.groupID {
+                if let repositoryID = groupRepositories[groupID], repositoryID != target.repositoryID { throw BridgeError.invalid("一个发布目标不能跨多个源工作区") }
+                groupRepositories[groupID] = target.repositoryID
+                guard groupBranches.insert(groupID.uuidString + "#" + target.sourceRef).inserted else { throw BridgeError.invalid("一个发布目标不能重复选择同一源分支") }
+            }
+            if target.enabled, let groupID = target.groupID {
+                let destination = groupID.uuidString + "#" + (try TargetURL.normalized(target.url)) + "#" + target.targetRef
+                guard destinations.insert(destination).inserted else { throw BridgeError.invalid("一个发布目标的两个分支指向同一远端分支，请调整目标分支名") }
+            }
+        }
+        return updated
     }
     public func scanBranchHistory(repositoryID: UUID, refs: [String]) async throws -> BranchHistoryScan {
         let repository = try await store.repository(repositoryID)

@@ -85,17 +85,6 @@ final class GitFixture: @unchecked Sendable {
         }
         return Codec.digest(data)
     }
-    func sourceFingerprint() async throws -> String {
-        let git = git(source)
-        var data = try await git.checked(["for-each-ref", "--format=%(refname) %(objectname)"]).stdout
-        data.append(try await git.checked(["config", "--local", "--null", "--list"]).stdout)
-        data.append(try Data(contentsOf: source.appendingPathComponent(".git/index")))
-        for url in FileSystem.files(in: source).sorted(by: { $0.path < $1.path }) where !url.path.contains("/.git/") {
-            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                data.append(contentsOf: url.path.utf8); data.append(try Data(contentsOf: url))
-            }
-        }
-        return Codec.digest(data)
-    }
+    func sourceFingerprint() async throws -> String { try await fingerprint(source) }
 }
 

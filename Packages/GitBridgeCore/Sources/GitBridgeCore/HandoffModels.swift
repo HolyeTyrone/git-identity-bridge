@@ -188,3 +188,55 @@ enum HandoffRules {
         }
     }
 }
+
+public struct HandoffSaveResult: Codable, Sendable {
+    public var targets: [PublishTarget]
+    /// Repositories whose next send replaces history on the peer (export identity, address or branch changed).
+    public var migrationRepositoryIDs: [UUID]
+}
+
+enum HandoffLanding {
+    struct Result { var binding: HandoffBinding?; var targets: [PublishTarget] }
+
+    /// The repository's group targets and binding after applying a draft. Pure: no Git, no store.
+    static func make(repository: RepositoryRecord, peer: PeerProfile, defaults: HandoffSettings, draft: HandoffRepositoryDraft,
+                     enabledSourceRefs: Set<String>, existing: [PublishTarget]) throws -> Result {
+        let binding = peer.binding(for: repository.id)
+        guard draft.participates else {
+            guard let binding else { return Result(binding: nil, targets: []) }
+            return Result(binding: binding, targets: existing.map { var target = $0; target.enabled = false; return target })
+        }
+        guard !enabledSourceRefs.isEmpty else { throw BridgeError.invalid("请为 \(repository.name) 至少选择一个分支") }
+        guard let url = draft.url ?? defaults.expandURL(repositoryName: repository.name) else { throw BridgeError.invalid("请填写 \(repository.name) 在 B 上的地址") }
+        do {
+            if case .https = try TargetURL.parse(url), url.contains(where: \.isWhitespace) { throw BridgeError.invalid("HTTPS 地址不能包含空格，请单独填写") }
+        } catch BridgeError.invalid(let text) {
+            throw BridgeError.invalid("\(repository.name) 的 B 地址无效：\(text)")
+        }
+        let rules = try HandoffRules.make(defaults: defaults, draft: draft, repository: repository)
+        let ssh = draft.ssh ?? defaults.ssh
+        let groupID = binding?.groupID ?? UUID()
+        var targets: [PublishTarget] = []
+        for member in existing {
+            var target = member
+            target.name = peer.name; target.url = url; target.ssh = ssh; target.groupID = groupID
+            // Keep the stored version so unchanged identities never look like a rule change.
+            target.rules = rules; target.rules.version = member.rules.version
+            if enabledSourceRefs.contains(member.sourceRef) {
+                target.enabled = true
+                target.targetRef = draft.remoteBranchNames[member.sourceRef] ?? member.sourceRef
+            } else {
+                target.enabled = false
+            }
+            targets.append(target)
+        }
+        for ref in enabledSourceRefs.sorted() where !existing.contains(where: { $0.sourceRef == ref }) {
+            targets.append(PublishTarget(repositoryID: repository.id, name: peer.name, url: url, sourceRef: ref, targetRef: draft.remoteBranchNames[ref] ?? ref,
+                                         rules: rules, ssh: ssh, groupID: groupID))
+        }
+        let landed = HandoffBinding(groupID: groupID, repositoryID: repository.id, urlFollowsDefault: draft.url == nil, identityFollowsDefault: draft.exportRules == nil,
+                                    sshFollowsDefault: draft.ssh == nil, restore: draft.restore, branchMode: draft.branchMode,
+                                    ignoredRemoteBranches: Array(Set(draft.ignoredRemoteBranches)).sorted())
+        return Result(binding: landed, targets: targets)
+    }
+}
