@@ -189,25 +189,28 @@ extension BridgeEngine {
         try await store.savePlan(batch, id: batch.id, kind: "publish-batch"); return batch
     }
 
-    public func executePublish(_ batch: PublishBatch, approvedMigrations: Set<UUID> = [], progress: ProgressSink? = nil) async throws -> [BridgeTask] {
+    /// `only`: target ids of the plans to run (nil = all). The others stay prepared and can run later.
+    public func executePublish(_ batch: PublishBatch, approvedMigrations: Set<UUID> = [], only: Set<UUID>? = nil, progress: ProgressSink? = nil) async throws -> [BridgeTask] {
         let saved: PublishBatch = try await store.plan(PublishBatch.self, id: batch.id)
         guard try Codec.fingerprint(saved) == Codec.fingerprint(batch) else { throw BridgeError.stale("发布计划与持久快照不一致") }
+        let plans = batch.plans.filter { only?.contains($0.target.id) ?? true }
+        if let only, only.isEmpty || plans.count != only.count { throw BridgeError.invalid("所选分支不在本次推送计划中") }
         let records = try await records(for: batch.snapshots)
         let result = try await withLocks(records.map(\.commonDirectory)) {
-            try await self.executePublishLocked(batch, records: records, approvedMigrations: approvedMigrations, progress: progress)
+            try await self.executePublishLocked(batch, plans: plans, records: records, approvedMigrations: approvedMigrations, progress: progress)
         }
         if result.contains(where: { $0.state == .succeeded }) { await runAutomaticStorageCleanup(progress: progress) }
         return result
     }
-    private func executePublishLocked(_ batch: PublishBatch, records: [RepositoryRecord], approvedMigrations: Set<UUID>, progress: ProgressSink?) async throws -> [BridgeTask] {
+    private func executePublishLocked(_ batch: PublishBatch, plans: [PublishPlan], records: [RepositoryRecord], approvedMigrations: Set<UUID>, progress: ProgressSink?) async throws -> [BridgeTask] {
         try await inspector.revalidate(batch.snapshots, repositories: records, progress: progress)
-        for plan in batch.plans {
+        for plan in plans {
             guard try await store.target(plan.target.id) == plan.expectedTarget else { throw BridgeError.stale("目标/规则/profile 已修改，请重新生成计划") }
             guard try await store.checkpoint(plan.target.id) == plan.expectedCheckpoint else { throw BridgeError.stale("同步基线已更新，请重新生成计划") }
             if plan.mode == .migration, !approvedMigrations.contains(plan.target.id) { throw BridgeError.invalid("历史替换需要在 UI 对此目标明确确认 lease 迁移计划") }
         }
         var results: [BridgeTask] = []
-        for plan in batch.plans {
+        for plan in plans {
             let log = TaskLog(root: root, taskID: plan.id, sink: progress)
             do {
                 try Task.checkCancellation()
@@ -279,6 +282,17 @@ extension BridgeEngine {
             }
         }
         return results
+    }
+
+    /// "Discard" in the task center: a push plan that never ran is closed for good.
+    public func discardPreparedPublish(taskID: UUID) async throws {
+        let task = try await store.task(taskID)
+        let repository = try await store.repository(task.repositoryID)
+        try await withLocks([repository.commonDirectory]) {
+            let current = try await self.store.task(taskID)
+            guard current.kind == "push", current.state == .prepared else { throw BridgeError.invalid("只能丢弃未执行的推送计划") }
+            _ = try await self.updateTask(taskID, state: .cancelled, detail: "已丢弃未执行的推送计划")
+        }
     }
 
     public func verifyUnknownPush(taskID: UUID, progress: ProgressSink? = nil) async throws -> BridgeTask {
