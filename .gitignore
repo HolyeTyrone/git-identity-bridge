@@ -34,3 +34,7 @@ __pycache__/
 *.db
 *.db-*
 *.bundle
+
+# Local agent and brainstorming scratch
+.claude/
+.superpowers/
