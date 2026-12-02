@@ -94,6 +94,25 @@ final class WorkflowFlowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(author, f.bAuthor.display)
     }
 
+    /// A project usually has several repositories; changing one repository's restore must keep the others' settings.
+    @MainActor func testReceiveChangeRestoreInMultiRepositoryProject() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject(extra: ["第二 仓库"])
+        let otherBefore = try await f.engine.store.targets().filter { $0.repositoryID == repos[1].id }
+        try await f.collaboratorCommit(repos[0], file: "b.txt", content: "b\n")
+        let (flow, tasks) = try await receive(f, project, peer)
+        await flow.changeRestore(repos[0].id, to: .preserve)
+        XCTAssertNil(tasks.lastError)
+        XCTAssertEqual(flow.phase, .review)
+        await flow.apply()
+        XCTAssertEqual(flow.results.map(\.state), [.applied], "\(flow.results.map(\.detail))")
+        let author = try await f.git(f.source).text(["log", "-1", "--format=%an <%ae>", "refs/heads/main"])
+        XCTAssertEqual(author, f.bAuthor.display, "保留原样：取回的提交保持 B 的作者")
+        let otherAfter = try await f.engine.store.targets().filter { $0.repositoryID == repos[1].id }
+        XCTAssertEqual(otherAfter.map(\.epochID), otherBefore.map(\.epochID), "其他仓库的交接设置不变")
+        XCTAssertEqual(otherAfter.map(\.rules), otherBefore.map(\.rules))
+    }
+
     @MainActor func testReceiveConflictMarkedResolvedThenApplies() async throws {
         let f = try await GitFixture.make()
         let (project, peer, repos) = try await f.handedOffProject()
@@ -220,6 +239,23 @@ final class WorkflowFlowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(flow.results.map(\.state), [.succeeded], "\(flow.results.map(\.detail))")
         let again = await SendFlow.resuming(publish, scope: .project(project.id), peerID: peer.id, library: library, tasks: tasks)
         XCTAssertTrue(again.selection.isEmpty, "已执行的计划不能再次选中")
+    }
+
+    /// A plan discarded in the task center stays closed when a sibling plan of the same batch is reopened.
+    @MainActor func testSendResumeSkipsDiscardedPlan() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject(extra: ["第二 仓库"])
+        _ = try await f.commit(at: f.source, file: "a.txt", content: "a\n")
+        _ = try await f.commit(at: URL(fileURLWithPath: repos[1].path), file: "c.txt", content: "c\n")
+        let prepared = try await f.engine.prepareSend(scope: .project(project.id), peerID: peer.id)
+        let publish = try XCTUnwrap(prepared.publish)
+        XCTAssertEqual(publish.plans.count, 2)
+        let discarded = try XCTUnwrap(publish.plans.first { $0.target.repositoryID == repos[1].id })
+        try await f.engine.discardPreparedPublish(taskID: discarded.id)
+        let (library, tasks) = try await objects(f)
+        let flow = await SendFlow.resuming(publish, scope: .project(project.id), peerID: peer.id, library: library, tasks: tasks)
+        XCTAssertFalse(flow.selection.contains(discarded.target.id), "已丢弃的计划不能再次选中")
+        XCTAssertEqual(flow.confirmCount, 1)
     }
 
     // MARK: App state

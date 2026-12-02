@@ -28,12 +28,13 @@ public final class SendFlow: Identifiable {
         self.scope = scope; self.peerID = peerID; self.library = library; self.tasks = tasks; replacements = replacing
     }
 
-    /// Reopens a saved, not yet executed plan from the task center.
+    /// Reopens a saved, not yet executed plan from the task center. Only prepared or failed plans may run again;
+    /// cancelled ones (discarded in the task center, or stopped mid-run) need a fresh check.
     public static func resuming(_ publish: PublishBatch, scope: HandoffScope, peerID: UUID, library: LibraryStore, tasks: TaskCenter) async -> SendFlow {
         let flow = SendFlow(scope: scope, peerID: peerID, library: library, tasks: tasks, replacing: Set(publish.replacementTargetIDs ?? []))
         var runnable: Set<UUID> = []
         for plan in publish.plans {
-            if let state = try? await library.engine.store.task(plan.id).state, [.prepared, .failed, .cancelled].contains(state) { runnable.insert(plan.target.id) }
+            if let state = try? await library.engine.store.task(plan.id).state, [.prepared, .failed].contains(state) { runnable.insert(plan.target.id) }
         }
         flow.runnable = runnable
         flow.publish = publish

@@ -74,10 +74,15 @@ public final class ReceiveFlow: Identifiable {
     public func changeRestore(_ repositoryID: UUID, to mode: RestoreMode?) async {
         guard let batch else { return }
         _ = await tasks.perform("修改还原身份") {
-            var draft = try await self.engine.handoffDraft(repositoryID: repositoryID, peerID: self.peerID)
-            draft.restore = mode
+            // Handoff settings are saved per scope as a whole; the other repositories keep their current drafts unchanged.
+            var drafts: [HandoffRepositoryDraft] = []
+            for repository in try await self.engine.repositories(in: self.scope) {
+                var draft = try await self.engine.handoffDraft(repositoryID: repository.id, peerID: self.peerID)
+                if repository.id == repositoryID { draft.restore = mode }
+                drafts.append(draft)
+            }
             let defaults = try await self.engine.handoffDefaults(scope: self.scope, peerID: self.peerID)
-            _ = try await self.library.saveHandoff(scope: self.scope, peerID: self.peerID, defaults: defaults, repositories: [draft])
+            _ = try await self.library.saveHandoff(scope: self.scope, peerID: self.peerID, defaults: defaults, repositories: drafts)
             let updated = try await self.engine.reanalyzeReceive(batchID: batch.id, repositoryID: repositoryID, localBranchNames: self.names, progress: self.tasks.progressSink)
             try await self.adopt(updated, reanalyzed: repositoryID)
         }
