@@ -23,12 +23,18 @@ public struct PublishPlan: Codable, Sendable, Identifiable {
     public var oldRemoteBackupDigest: String? = nil
     public var expectedTarget: PublishTarget { historyReplacement?.previousTarget ?? target }
 }
+/// Why a branch could not be planned; drives the send sheet's per-branch actions.
+public enum PlanningFailureKind: String, Codable, Sendable {
+    case remoteAhead, localHistoryChanged, remoteHistoryChanged, baselineMissing, authentication, other
+}
 public struct PlanningFailure: Codable, Sendable, Identifiable {
     public var id: UUID
     public var targetID: UUID
     public var targetName: String
     public var reason: String
     public var canReplaceHistory: Bool? = nil
+    /// nil in plans written before 1.5.0; omitted from JSON when nil.
+    public var kind: PlanningFailureKind? = nil
 }
 public struct PublishBatch: Codable, Sendable, Identifiable {
     public var id: UUID
@@ -67,6 +73,7 @@ extension BridgeEngine {
             let id = UUID(), replacing = replacementTargetIDs.contains(configuredTarget.id)
             var target = configuredTarget
             var canReplaceHistory = false
+            var kind: PlanningFailureKind?
             try await store.saveTask(BridgeTask(id: id, repositoryID: target.repositoryID, targetID: target.id, kind: "push", state: .prepared,
                                                detail: replacing ? "预览用当前本机历史覆盖远端" : "生成隔离发布计划"))
             let log = TaskLog(root: root, taskID: id, sink: progress)
@@ -84,7 +91,8 @@ extension BridgeEngine {
                     }
                     if !replacing, try TargetURL.normalized(oldEpoch.url) == TargetURL.normalized(target.url), oldEpoch.targetRef == target.targetRef, oldEpoch.sourceRef == target.sourceRef {
                         do { try await validateCanonicalContinuity(checkpoint, localHead: head, source: source) }
-                        catch BridgeError.stale(let reason) { canReplaceHistory = true; throw BridgeError.stale(reason) }
+                        catch BridgeError.stale(let reason) { canReplaceHistory = true; kind = .localHistoryChanged; throw BridgeError.stale(reason) }
+                        catch BridgeError.mapping(let reason) { kind = .baselineMissing; throw BridgeError.mapping(reason) }
                         baseline = oldEpoch
                     }
                 }
@@ -94,13 +102,15 @@ extension BridgeEngine {
                 let format = try await source.text(["rev-parse", "--show-object-format"])
                 let publish = publishURL(target); try await ensureBare(publish, format: format)
                 log.emit(ProgressEvent(taskID: id, stage: "准备认证", message: "读取此目标的 SSH / credential profile"))
-                let auth = try await ssh.prepare(target: target, source: repository, runner: runner)
+                let auth: PreparedAuthentication
+                do { auth = try await ssh.prepare(target: target, source: repository, runner: runner) } catch { kind = .authentication; throw error }
                 let git = managedGit(publish, authentication: auth)
                 _ = try await git.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", sourceURL(repository.id).path, "+refs/heads/canonical:refs/heads/canonical"])
                 if let checkpoint, let oldEpoch = baseline {
                     let confirmed = publishURL(target, epochID: oldEpoch.id)
                     guard FileManager.default.fileExists(atPath: confirmed.appendingPathComponent("HEAD").path),
                           try await managedGit(confirmed).oid(checkpoint.remoteHead) == checkpoint.remoteHead else {
+                        kind = .baselineMissing
                         throw BridgeError.mapping("已确认发布提交的对象库丢失或不完整，请恢复完整同步备份")
                     }
                     if oldEpoch.id != epoch.id {
@@ -108,15 +118,17 @@ extension BridgeEngine {
                     }
                 }
                 log.emit(ProgressEvent(taskID: id, stage: "读取远端", message: "查询 \(target.displayName) 的当前分支"))
-                let observed = try await remoteHead(target, git: git)
+                let observed: String?
+                do { observed = try await remoteHead(target, git: git) } catch { kind = .authentication; throw error }
                 var mode: PublishMode = replacing ? .migration : (observed == nil ? .initial : .migration)
                 if let checkpoint, let oldEpoch = baseline {
                     guard observed == checkpoint.remoteHead else {
                         canReplaceHistory = true
                         if let observed {
                             try await fetchRemote(target, expected: observed, git: git, ref: "refs/bridge/observed")
-                            if try await git.isAncestor(checkpoint.remoteHead, observed) { throw BridgeError.stale("目标有其他电脑新增提交；请先拉回分析并应用，再发布。若已决定舍弃远端新增内容，可单独预览覆盖远端历史。") }
+                            if try await git.isAncestor(checkpoint.remoteHead, observed) { kind = .remoteAhead; throw BridgeError.stale("目标有其他电脑新增提交；请先拉回分析并应用，再发布。若已决定舍弃远端新增内容，可单独预览覆盖远端历史。") }
                         }
+                        kind = .remoteHistoryChanged
                         throw BridgeError.stale("目标 ref 被删除或发生 rewrite；禁止自动覆盖。核对后可单独预览覆盖远端历史。")
                     }
                     if oldEpoch.rules.hasSameExportIdentity(as: target.rules) {
@@ -162,7 +174,7 @@ extension BridgeEngine {
                 let detail = error.localizedDescription
                 _ = try await updateTask(id, state: .failed, detail: detail)
                 batch.failures.append(PlanningFailure(id: id, targetID: target.id, targetName: target.displayName, reason: Redactor.clean(detail),
-                                                      canReplaceHistory: canReplaceHistory ? true : nil))
+                                                      canReplaceHistory: canReplaceHistory ? true : nil, kind: kind ?? .other))
                 log.emit(ProgressEvent(taskID: id, stage: "计划失败", message: detail))
             }
         }
