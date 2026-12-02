@@ -179,4 +179,107 @@ extension BridgeEngine {
             restore: binding.restore, importCoAuthors: primary.rules.importCoAuthors,
             ssh: binding.sshFollowsDefault ? nil : primary.ssh, ignoredRemoteBranches: binding.ignoredRemoteBranches)
     }
+
+    /// Re-applies `defaults` to a bound repository, keeping its overrides and enabled branches.
+    /// New branches are not added here. Caller holds the locks; writes nothing.
+    func relandLocked(repository: RepositoryRecord, peer: PeerProfile, defaults: HandoffSettings) async throws -> [PublishTarget] {
+        guard let binding = peer.binding(for: repository.id) else { return [] }
+        let members = try await store.targets(repositoryID: repository.id).filter { $0.presentationID == binding.groupID }
+        let draft = try await handoffDraft(repositoryID: repository.id, peerID: peer.id)
+        let enabled = Set(members.filter(\.enabled).map(\.sourceRef))
+        return try HandoffLanding.make(repository: repository, peer: peer, defaults: defaults, draft: draft, enabledSourceRefs: enabled, existing: members).targets
+    }
+
+    /// Targets whose effective restore mode is `.localDefault`, re-landed for the repository's
+    /// (new) local identity. Caller holds the locks.
+    func relandLocalDefaultRestore(_ repository: RepositoryRecord) async throws -> [PublishTarget] {
+        let scope = try await handoffScope(of: repository.id)
+        var result: [PublishTarget] = []
+        for peer in try await peers() {
+            guard let binding = peer.binding(for: repository.id) else { continue }
+            let defaults = try await handoffDefaults(scope: scope, peerID: peer.id).settings
+            guard (binding.restore ?? defaults.restore) == .localDefault else { continue }
+            result += try await relandLocked(repository: repository, peer: peer, defaults: defaults)
+        }
+        return result
+    }
+
+    /// "Also update following repositories" after a peer's initial values change: the scopes'
+    /// defaults become the peer's values and their following repositories are re-landed.
+    public func applyPeerDefaults(peerID: UUID, to scopes: Set<HandoffScope>) async throws -> HandoffSaveResult {
+        guard !scopes.isEmpty else { return HandoffSaveResult(targets: [], migrationRepositoryIDs: []) }
+        var involved: [RepositoryRecord] = []
+        for scope in scopes { involved += try await repositories(in: scope) }
+        return try await withLocks(involved.map(\.commonDirectory) + ["configuration"]) {
+            let peer = try await self.peer(peerID)
+            var targets: [PublishTarget] = [], plans: [StoredPlan] = [], affected: [UUID] = []
+            for scope in scopes {
+                let defaults = HandoffDefaults(scope: scope, peerID: peerID, settings: peer.initial)
+                plans.append(try StoredPlan(defaults, id: HandoffDefaults.planID(scope: scope, peerID: peerID), kind: Self.handoffDefaultsKind))
+                for repository in try await self.repositories(in: scope) where peer.binding(for: repository.id) != nil {
+                    targets += try await self.relandLocked(repository: repository, peer: peer, defaults: peer.initial)
+                    affected.append(repository.id)
+                }
+            }
+            try await self.requireUniqueHandoffDestinations(targets)
+            let resolved = targets.isEmpty ? [] : try await self.resolveTargets(targets)
+            let migrations = try await self.migrationRepositories(resolved)
+            try await self.store.saveConfiguration(targets: resolved, plans: plans)
+            return HandoffSaveResult(targets: resolved, migrationRepositoryIDs: affected.filter { migrations.contains($0) })
+        }
+    }
+
+    public func handoffScopes(peerID: UUID) async throws -> [HandoffScopeUsage] {
+        let peer = try await peer(peerID)
+        let stored = try await store.plans(HandoffDefaults.self, kind: Self.handoffDefaultsKind).filter { $0.peerID == peerID }
+        var scopes = stored.map(\.scope)
+        for binding in peer.bindings {
+            let scope = try await handoffScope(of: binding.repositoryID)
+            if !scopes.contains(scope) { scopes.append(scope) }
+        }
+        var result: [HandoffScopeUsage] = []
+        for scope in scopes {
+            // A stored `.repository` scope whose repository joined a project no longer applies.
+            let bound = ((try? await repositories(in: scope)) ?? []).filter { peer.binding(for: $0.id) != nil }
+            result.append(HandoffScopeUsage(scope: scope, repositoryIDs: bound.map(\.id),
+                                            followingRepositoryIDs: bound.filter { peer.binding(for: $0.id)?.followsAnyDefault == true }.map(\.id),
+                                            hasStoredDefaults: stored.contains { $0.scope == scope }))
+        }
+        return result
+    }
+
+    /// Repositories changing scope keep their targets. A value that differs from the new scope's
+    /// default stops following it (keeping the value); a following restore mode keeps the old one.
+    func handoffScopeMoves(_ moves: [UUID: HandoffScope], memberships: [UUID: UUID]) async throws -> [StoredPlan] {
+        guard !moves.isEmpty else { return [] }
+        let targets = try await store.targets()
+        var plans: [StoredPlan] = []
+        for var peer in try await peers() {
+            var changed = false
+            for index in peer.bindings.indices {
+                let binding = peer.bindings[index]
+                guard let newScope = moves[binding.repositoryID] else { continue }
+                let oldScope = memberships[binding.repositoryID].map(HandoffScope.project) ?? .repository(binding.repositoryID)
+                guard oldScope != newScope, let repository = try? await store.repository(binding.repositoryID) else { continue }
+                let members = targets.filter { $0.presentationID == binding.groupID }
+                guard let primary = members.first(where: \.enabled) ?? members.first else { continue }
+                let old = try await handoffDefaults(scope: oldScope, peerID: peer.id).settings
+                let new = try await handoffDefaults(scope: newScope, peerID: peer.id).settings
+                var adjusted = binding
+                if adjusted.urlFollowsDefault, new.expandURL(repositoryName: repository.name) != primary.url { adjusted.urlFollowsDefault = false }
+                if adjusted.identityFollowsDefault, primary.rules.author != .unify(new.author) || primary.rules.committer != .unify(new.committer ?? new.author) {
+                    adjusted.identityFollowsDefault = false
+                }
+                if adjusted.sshFollowsDefault, !Self.sameSSH(primary.ssh, new.ssh) { adjusted.sshFollowsDefault = false }
+                if adjusted.restore == nil, old.restore != new.restore { adjusted.restore = old.restore }
+                if adjusted != binding { peer.bindings[index] = adjusted; changed = true }
+            }
+            if changed { plans.append(try StoredPlan(peer, id: peer.id, kind: Self.peerKind)) }
+        }
+        return plans
+    }
+
+    static func sameSSH(_ a: SSHProfile, _ b: SSHProfile) -> Bool {
+        a.mode == b.mode && a.useSystemSSH == b.useSystemSSH && (a.mode == .automatic || a.keyPath == b.keyPath)
+    }
 }

@@ -167,4 +167,92 @@ final class HandoffConfigurationTests: XCTestCase, @unchecked Sendable {
         let read = try await f.engine.handoffDraft(repositoryID: f.repository.id, peerID: peer.id)
         XCTAssertEqual(read, custom)
     }
+
+    func testPeerChangesDoNotTouchExistingScopesUnlessApplied() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject(extra: ["前端 仓库"])
+        let scope = HandoffScope.project(project.id)
+        let before = try await f.engine.store.targets()
+        let defaultsBefore = try await f.engine.handoffDefaults(scope: scope, peerID: peer.id)
+        var changed = peer
+        changed.initial.author = Identity(name: "B New", email: "new@b.test")
+        _ = try await f.engine.savePeer(changed)
+        let defaultsAfter = try await f.engine.handoffDefaults(scope: scope, peerID: peer.id)
+        XCTAssertEqual(defaultsAfter, defaultsBefore)
+        let unchanged = try await f.engine.store.targets()
+        XCTAssertEqual(unchanged, before)
+        let usage = try await f.engine.handoffScopes(peerID: peer.id)
+        XCTAssertEqual(usage.map(\.scope), [scope])
+        XCTAssertEqual(Set(usage.first?.followingRepositoryIDs ?? []), Set(repos.map(\.id)))
+        let result = try await f.engine.applyPeerDefaults(peerID: peer.id, to: [scope])
+        XCTAssertEqual(Set(result.migrationRepositoryIDs), Set(repos.map(\.id)))
+        let applied = try await f.engine.handoffDefaults(scope: scope, peerID: peer.id)
+        XCTAssertEqual(applied.settings, changed.initial)
+        let targets = try await f.engine.store.targets()
+        XCTAssertTrue(targets.allSatisfy { $0.rules.author == .unify(changed.initial.author) })
+    }
+
+    func testLocalIdentityChangeRelandsLocalDefaultRestoreAndNextSendStaysIncremental() async throws {
+        let f = try await GitFixture.make()
+        let (_, _, repos) = try await f.handedOffProject()
+        let target = try await f.engine.store.targets(repositoryID: repos[0].id)[0]
+        var repository = try await f.engine.store.repository(repos[0].id)
+        let newAuthor = Identity(name: "本机 新作者", email: "new-author@local.test"), newCommitter = Identity(name: "本机 新提交者", email: "new-committer@local.test")
+        repository.localAuthor = newAuthor; repository.localCommitter = newCommitter
+        try await f.engine.saveRepository(repository)
+        let relanded = try await f.engine.store.target(target.id)
+        XCTAssertEqual(relanded.rules.importAuthor, .unify(newAuthor)); XCTAssertEqual(relanded.rules.importCommitter, .unify(newCommitter))
+        XCTAssertNotEqual(relanded.epochID, target.epochID)
+        XCTAssertTrue(relanded.rules.hasSameExportIdentity(as: target.rules))
+        _ = try await f.commit(at: f.source, file: "local.txt", content: "local\n")
+        let batch = try await f.engine.preparePublish(repositoryIDs: [repos[0].id])
+        XCTAssertEqual(batch.plans.first?.mode, .incremental, "\(batch.failures.map(\.reason))")
+        let tasks = try await f.engine.executePublish(batch)
+        XCTAssertEqual(tasks.map(\.state), [.succeeded])
+        _ = try await f.collaboratorCommit(repos[0], file: "b.txt", content: "b\n")
+        let plan = try await f.engine.analyzeSync(targetID: target.id)
+        XCTAssertEqual(plan.outcome, .fastForward)
+        let applied = try await f.engine.applySync(planID: plan.id)
+        XCTAssertEqual(applied.task.state, .succeeded)
+        let author = try await f.git(f.source).text(["log", "-1", "--format=%an <%ae>"])
+        XCTAssertEqual(author, newAuthor.display)
+    }
+
+    func testClearingLocalIdentityIsRejectedWhileRestoreDependsOnIt() async throws {
+        let f = try await GitFixture.make()
+        let (_, _, repos) = try await f.handedOffProject(publish: false)
+        let before = try await f.engine.store.targets()
+        var repository = try await f.engine.store.repository(repos[0].id)
+        repository.localAuthor = nil
+        do { try await f.engine.saveRepository(repository); XCTFail("还原依赖本机身份时不能清除") } catch BridgeError.invalid(_) { }
+        let stored = try await f.engine.store.repository(repos[0].id)
+        XCTAssertEqual(stored.localAuthor, f.localAuthor)
+        let after = try await f.engine.store.targets()
+        XCTAssertEqual(after, before)
+    }
+
+    func testMovingRepositoryKeepsTargetsAndMarksDifferingValuesAsOverrides() async throws {
+        let f = try await GitFixture.make()
+        let (_, peer, repos) = try await f.handedOffProject()
+        let p2 = try await f.engine.saveProject(ProjectRecord(name: "另一个项目"), repositoryIDs: [])
+        var d2 = try await f.engine.handoffDefaults(scope: .project(p2.id), peerID: peer.id)
+        d2.settings.author = Identity(name: "P2 Author", email: "p2@b.test"); d2.settings.restore = .preserve
+        _ = try await f.engine.saveHandoff(scope: .project(p2.id), peerID: peer.id, defaults: d2, repositories: [])
+        let before = try await f.engine.store.targets()
+        try await f.engine.assignRepositories([repos[0].id], to: p2.id)
+        let after = try await f.engine.store.targets()
+        XCTAssertEqual(after, before, "换范围不改目标")
+        let moved = try await f.engine.peer(peer.id)
+        let binding = try XCTUnwrap(moved.binding(for: repos[0].id))
+        XCTAssertFalse(binding.identityFollowsDefault); XCTAssertTrue(binding.urlFollowsDefault); XCTAssertTrue(binding.sshFollowsDefault)
+        XCTAssertEqual(binding.restore, .localDefault)
+        try await f.engine.removeProject(p2.id)
+        let ungrouped = try await f.engine.peer(peer.id)
+        XCTAssertEqual(ungrouped.binding(for: repos[0].id)?.urlFollowsDefault, true)
+        XCTAssertEqual(ungrouped.binding(for: repos[0].id)?.restore, .localDefault)
+        let scope = try await f.engine.handoffScope(of: repos[0].id)
+        XCTAssertEqual(scope, .repository(repos[0].id))
+        let final = try await f.engine.store.targets()
+        XCTAssertEqual(final, before)
+    }
 }

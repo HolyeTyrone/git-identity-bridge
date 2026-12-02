@@ -52,7 +52,12 @@ public actor BridgeEngine {
     public func saveRepository(_ repository: RepositoryRecord) async throws {
         try await validateRef(repository.sourceRef)
         try repository.localAuthor?.validate(); try repository.localCommitter?.validate()
-        try await withLocks([repository.commonDirectory]) { try await self.store.saveRepository(repository) }
+        // A local identity change re-lands handoffs that restore to it (import rules only).
+        try await withLocks([repository.commonDirectory, "configuration"]) {
+            let targets = try await self.relandLocalDefaultRestore(repository)
+            let resolved = targets.isEmpty ? [] : try await self.resolveTargets(targets)
+            try await self.store.saveConfiguration(repository: repository, targets: resolved, plans: [])
+        }
     }
     public func removeRepository(_ id: UUID) async throws {
         let repository = try await store.repository(id)

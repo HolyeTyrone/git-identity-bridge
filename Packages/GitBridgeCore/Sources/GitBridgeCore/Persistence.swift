@@ -333,6 +333,12 @@ extension BridgeStore {
 
     @discardableResult
     public func saveProject(_ project: ProjectRecord, repositoryIDs: Set<UUID>) throws -> ProjectRecord {
+        try saveProject(project, repositoryIDs: repositoryIDs, plans: [])
+    }
+
+    /// Membership change plus plan rows (adjusted handoff bindings) in one transaction.
+    @discardableResult
+    func saveProject(_ project: ProjectRecord, repositoryIDs: Set<UUID>, plans: [StoredPlan]) throws -> ProjectRecord {
         var saved = project
         saved.name = saved.name.trimmingCharacters(in: .whitespacesAndNewlines)
         try saved.validate()
@@ -350,11 +356,16 @@ extension BridgeStore {
             for repositoryID in repositoryIDs {
                 try connection.execute("INSERT INTO project_repositories(repository_id,project_id) VALUES(?,?) ON CONFLICT(repository_id) DO UPDATE SET project_id=excluded.project_id", values: [Self.key(repositoryID), Self.key(saved.id)])
             }
+            for plan in plans { try writePlanRow(plan) }
         }
         return saved
     }
 
     public func assignRepositories(_ repositoryIDs: Set<UUID>, to projectID: UUID?) throws {
+        try assignRepositories(repositoryIDs, to: projectID, plans: [])
+    }
+
+    func assignRepositories(_ repositoryIDs: Set<UUID>, to projectID: UUID?, plans: [StoredPlan]) throws {
         let visible = Set(try repositories().map(\.id))
         guard repositoryIDs.isSubset(of: visible) else { throw BridgeError.invalid("待移动的仓库已移除或不存在") }
         if let projectID, try projects().allSatisfy({ $0.id != projectID }) { throw BridgeError.invalid("目标项目不存在") }
@@ -366,6 +377,7 @@ extension BridgeStore {
                     try connection.execute("DELETE FROM project_repositories WHERE repository_id=?", values: [Self.key(repositoryID)])
                 }
             }
+            for plan in plans { try writePlanRow(plan) }
         }
     }
 
@@ -382,6 +394,13 @@ extension BridgeStore {
     }
 
     public func removeProject(_ projectID: UUID) throws {
-        try connection.execute("DELETE FROM projects WHERE id=?", values: [Self.key(projectID)])
+        try removeProject(projectID, plans: [])
+    }
+
+    func removeProject(_ projectID: UUID, plans: [StoredPlan]) throws {
+        try connection.transaction {
+            try connection.execute("DELETE FROM projects WHERE id=?", values: [Self.key(projectID)])
+            for plan in plans { try writePlanRow(plan) }
+        }
     }
 }

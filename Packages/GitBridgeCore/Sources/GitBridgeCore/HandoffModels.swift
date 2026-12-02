@@ -240,3 +240,11 @@ enum HandoffLanding {
         return Result(binding: landed, targets: targets)
     }
 }
+
+/// One scope that uses a peer, for the peer page and "also update following repositories".
+public struct HandoffScopeUsage: Codable, Hashable, Sendable {
+    public var scope: HandoffScope
+    public var repositoryIDs: [UUID]
+    public var followingRepositoryIDs: [UUID]
+    public var hasStoredDefaults: Bool
+}
