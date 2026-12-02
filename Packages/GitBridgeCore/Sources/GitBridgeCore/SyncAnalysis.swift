@@ -136,11 +136,7 @@ extension BridgeEngine {
     /// Plan-row id of a group's discovery record, derived so it can never equal a target id
     /// (ssh-diagnostic rows are keyed by target id; an ungrouped target's group id is its own id).
     nonisolated static func remoteBranchDiscoveryPlanID(_ groupID: UUID) -> UUID {
-        var bytes = Array(SHA256.hash(data: Data("remote-branch-discovery:\(groupID.uuidString)".utf8)).prefix(16))
-        bytes[6] = (bytes[6] & 0x0F) | 0x50
-        bytes[8] = (bytes[8] & 0x3F) | 0x80
-        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+        Codec.derivedUUID("remote-branch-discovery:\(groupID.uuidString)")
     }
 
     public func analyzeRemoteBranch(donorTargetID: UUID, remoteRef: String, localRef: String? = nil, selectedRepositoryIDs: [UUID]? = nil, progress: ProgressSink? = nil) async throws -> SyncPlan {

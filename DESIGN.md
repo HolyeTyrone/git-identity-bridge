@@ -191,6 +191,8 @@ source.git 是独立对象副本，不使用原工作区 objects 的硬链接或
 
 对象库压缩先核对全部 epoch map、checkpoint、历史计划和 recovery 引用的 commit/tree/parents，再建立精确保护 refs，使用保留不可达对象的 repack 并复查对象。对象缺失在任何压缩写入前阻断，不删除旧 epoch，不 prune。完整备份 format 2 保存全部空目录以支持 packed refs 恢复，旧 format 1 仍可恢复。操作边界见 [docs/STORAGE.md](docs/STORAGE.md)。
 
+1.5.0 的「交接」数据都存于 `plans` 表，不升级 schema：`peer-profile`（另一台电脑：名称、新交接范围的初始默认值、身份预设，以及 `HandoffBinding` 列表——哪个发布目标组交给这台电脑、地址 / 身份 / SSH / 取回还原各自是否跟随默认、分支模式、被忽略的远端分支）；`handoff-defaults`（交接范围 × 电脑的默认值，范围是项目或一个未分组仓库，行 id 由 SHA-256 派生）；`handoff-status`（最近一次只读状态检查）；`receive-batch`（一次批量取回）。实际的 URL、规则、SSH 和分支仍全部在 `PublishTarget` 中，epoch / map / checkpoint 语义不变。
+
 ## 8. 历史改写引擎
 
 ### 8.1 原理

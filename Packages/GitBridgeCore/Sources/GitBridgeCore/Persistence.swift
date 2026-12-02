@@ -355,6 +355,12 @@ extension BridgeStore {
         try connection.execute("UPDATE projects SET json=? WHERE id=?", values: [try Codec.encode(project), Self.key(projectID)])
     }
 
+    func deletePlans(ids: [UUID]) throws {
+        try connection.transaction {
+            for id in ids { try connection.execute("DELETE FROM plans WHERE id=?", values: [Self.key(id)]) }
+        }
+    }
+
     public func removeProject(_ projectID: UUID) throws {
         try connection.execute("DELETE FROM projects WHERE id=?", values: [Self.key(projectID)])
     }

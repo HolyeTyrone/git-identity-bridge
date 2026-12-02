@@ -32,6 +32,13 @@ public enum Codec {
     public static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T { try JSONDecoder().decode(type, from: data) }
     public static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     public static func fingerprint<T: Encodable>(_ value: T) throws -> String { digest(try encode(value)) }
+    /// Name-based UUID (SHA-256, version 5 layout) for plan rows keyed by other ids.
+    static func derivedUUID(_ text: String) -> UUID {
+        var b = Array(SHA256.hash(data: Data(text.utf8)).prefix(16))
+        b[6] = (b[6] & 0x0F) | 0x50
+        b[8] = (b[8] & 0x3F) | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
 }
 
 public struct Identity: Codable, Hashable, Sendable {
