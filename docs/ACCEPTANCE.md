@@ -1,10 +1,83 @@
 # 实现验收记录
 
-版本：1.4.2 / build 9。日期：2026-11-16，Asia/Shanghai。环境：macOS 15.7.1 arm64、Swift 6.2.3、Xcode 26.2、Git 2.50.1、OpenSSH 9.9p2。
+版本：1.5.0 / build 10。日期：2026-12-02，Asia/Shanghai。环境：macOS 15.7.4 arm64、Swift 6.2.4、Xcode 26.3、Git 2.50.1、OpenSSH 9.9p2。
 
-所有自动化 Git 验证使用新建临时工作区、真实对象与本地 bare remote，Git 写入限于这些临时目录。实际业务仓库只作只读检查，没有对正式远端 Push/force push，也没有读取或复制 SSH 私钥正文。本轮更新安装版并核验文件、架构、签名和现有状态；Computer Use 未获准访问 App，额外安装版界面检查未执行，没有为实际目标生成或执行计划。旧版正式页面检查与只读远端分析在下文保留为历史证据。
+所有自动化 Git 验证使用新建临时工作区、真实对象与本地 bare remote，Git 写入限于这些临时目录。实际业务仓库只作只读检查，没有对正式远端 Push / force push，也没有读取或复制 SSH 私钥正文。
 
-## 阶段结果
+## 1.5.0 自动化证据
+
+| 项目 | 结果 |
+|---|---|
+| Core（`swift test --package-path Packages/GitBridgeCore`） | 195 个测试，0 failures（含 Workflow 界面状态层；最终审查补的 2 条回归先失败后通过） |
+| UI tests（14 条，见 [`BUILD.md`](BUILD.md)） | Release 全量 14 条通过，`** TEST SUCCEEDED **`，用时 247 秒 |
+| Release 打包（`Scripts/package-app.sh Release`） | 通过：1.5.0 / build 10，arm64，最低 macOS 14.0，ad-hoc 签名校验通过，生成 `dist/GitIdentityBridge-arm64.zip` 与 `SHA256SUMS.txt` |
+| 安全检查：`grep -rn "reset --hard\|stash\|clean -\|--force[^-]" App Packages/GitBridgeCore/Sources/GitBridgeWorkflow` | 0 处命中 |
+
+## 1.5.0 功能对照
+
+原界面的每项功能在新界面的位置和验证方式（对应原型「功能对照」页）。「UI」指 `UITests/` 中的用例，「Core」指 `Packages/GitBridgeCore/Tests` 中的真实仓库回归；「手动」项没有自动化覆盖。
+
+| 原功能 | 新位置 | 验证 |
+|---|---|---|
+| 新建 / 编辑项目，勾选仓库，可建空项目 | 侧栏项目右键「编辑项目…」、主界面 ⋯ 菜单、首次使用页「新建项目」 | UI `SendUITests.testFirstUseCreatesProjectPeerSettingsAndFirstSend`、`LibraryUITests.testSidebarProjectEditMoveAndRemoveGroupKeepsTargets` |
+| 添加 Git 文件夹（多选、拖入、⇧⌘O） | ⋯ › 添加仓库…；拖进窗口；快捷键保留 | Core `WorkflowLibraryTests`；拖入为手动 |
+| 移到项目 / 未分组，移除项目分组 | 仓库行右键「移到项目」；侧栏项目右键「移除项目分组…」 | UI `LibraryUITests.testSidebarProjectEditMoveAndRemoveGroupKeepsTargets` |
+| 重新定位、移除管理记录 | 仓库行右键、仓库详情 ⋯ 菜单 | Core 重新定位 / 移除回归；界面入口手动 |
+| 侧栏筛选 | 侧栏搜索框 | 手动 |
+| 批量勾选与范围 | 以项目为批，取回 / 交出只包含有内容的仓库，确认页可「本次跳过」 | UI `SendUITests.testDirtyRepositoryBlocksSendAndSkipContinues` |
+| 工作区状态、锁、能力限制 | 主界面「本机」列；仓库详情「工作区」 | UI `LibraryUITests.testOverviewShowsIncomingOutgoingAndRechecks`；Core inspector 回归 |
+| 有效 Author / Committer 及来源 | 仓库详情「作者身份」 | Core inspector 回归；界面手动 |
+| 源 remote 的配置值与生效值 | 仓库详情「源仓库远端」 | UI `RepositoryDetailUITests.testDetailEditsLocalIdentityAndSourceRemoteInTwoSteps` |
+| 独立修改源 remote（先看计划） | 仓库详情「源仓库远端 › 修改…」，两步确认 | 同上（预览阶段核对源配置未变） |
+| 历史身份统计、扫描完整历史 | 仓库详情「历史中的身份」 | UI `RepositoryDetailUITests.testLargeHistoryScanShowsProgressAndCancels`（24,001 个提交，取消后源与远端不变） |
+| Git 目录详情、打开目录、刷新 | 仓库详情顶部按钮与「技术详情」 | 手动 |
+| 本机默认身份 | 仓库详情「作者身份 › 本机默认身份」；交接设置「取回时还原为」默认取它 | UI `RepositoryDetailUITests.testDetailEditsLocalIdentityAndSourceRemoteInTwoSteps`（导入规则跟随、导出规则不变） |
+| 目标 URL、从源 remote 填入、本地 bare | 交接设置地址列（模板生成，可单独改，菜单保留两项） | UI `SendUITests.testFirstUseCreatesProjectPeerSettingsAndFirstSend` |
+| 勾选分支、远端分支改名 | 交接设置「分支」列 → 高级面板 | Core 交接设置落地回归 |
+| 导出身份：统一 / 保留 / 精确映射，批量填充后逐项改 | 电脑档案作者（统一）；高级面板映射表 | UI `HandoffSetupUITests.testHandoffSettingsOverrideShowsMigrationNotice`；Core 映射回归 |
+| Committer 跟随 Author | 交接设置、电脑档案「提交者同作者」 | Core 电脑档案回归 |
+| 导入身份策略 | 交接设置「取回时还原为」；取回卡片「作者还原 · 修改」 | UI `ReceiveUITests.testReceiveFastForwardNewBranchAndMergeRestoresAuthor`；Core 还原规则回归 |
+| Co-Author 导出 / 导入规则 | 高级面板「协作者署名」 | Core Co-Author 回归 |
+| 批量规则、URL 模板 | 电脑档案 + 交接设置默认值 | UI `HandoffSetupUITests.testPeerPageEditAppliesToFollowingScopesOnlyWhenChecked` |
+| 身份预设 | 设置 › 身份预设 | 手动 |
+| 多个目标 | 侧栏「另一台电脑」可加多台；主界面「交接对象」切换 | Core 多电脑绑定回归 |
+| SSH profile、指纹、覆盖项 | 电脑档案「SSH」；高级面板单独 key | Core SSH profile 回归 |
+| 公钥 / agent 候选 | 电脑档案 SSH 候选 | Core SSH 回归 |
+| 只读认证 / ref 检查 | 交接设置「检查连接」 | Core 状态检查回归（源仓库指纹不变） |
+| 新主机指纹信任 | 检查连接或首次推送时的「信任」确认 | Core known_hosts 回归；真实 SSH 服务器为外部条件 |
+| 整批预检 | 交给 B「需要先处理」，可「本次跳过」 | UI `SendUITests.testDirtyRepositoryBlocksSendAndSkipContinues` |
+| 推送预览（地址、分支、认证、提交数、身份对照、签名移除） | 交给 B 每个仓库一张卡片 | UI `SendUITests.testFirstUseCreatesProjectPeerSettingsAndFirstSend` |
+| 新建发布 | 卡片「首次推送」 | 同上 |
+| 远端领先时先拉回 | 卡片「先从 B 取回」 | Core 批量交出结构化失败回归 |
+| 覆盖远端历史（逐分支 lease、旧远端备份） | 卡片「覆盖远端历史…」与单独确认面板 | UI `SendUITests.testOverrideRemoteHistoryNeedsPerBranchConfirmation` |
+| 重新生成计划 | 确认页「重新检查」 | UI `SendUITests.testDirtyRepositoryBlocksSendAndSkipContinues` |
+| 实时进度、取消、远端复核、结果待核验 | 推送进度面板；不确定结果进入任务与恢复 | UI `RecoveryUITests.testInterruptedPushVerifiedFromTaskCenter` |
+| 历史替换后的刷新命令与复制 | 推送完成面板（只在覆盖过历史时） | UI `SendUITests.testOverrideRemoteHistoryNeedsPerBranchConfirmation` |
+| 逐分支拉回分析 | 一次「从 B 取回」覆盖项目全部仓库与分支 | UI `ReceiveUITests.testReceiveFastForwardNewBranchAndMergeRestoresAuthor` |
+| 远端新分支 | 取回确认页的新分支卡片，可改名或忽略 | 同上；Core 忽略分支回归 |
+| 新增提交、文件变化、身份还原预览 | 取回卡片 | 同上 |
+| 结论：无变化 / 已包含 / 快进 / 合并 / 冲突 | 卡片状态标签；无内容的仓库收成一行 | 同上 |
+| 合并提交使用的本机身份 | 合并后的提交作者为本机身份 | 同上（核对 HEAD 与 `HEAD^2` 作者） |
+| 冲突：隔离副本、人工解决 | 卡片「打开隔离副本」「我已解决」 | UI `ReceiveUITests.testReceiveConflictResolvedInIsolatedCopy` |
+| 查看 diff | 卡片「查看差异」打开独立窗口 | 手动 |
+| 修改导入身份后重新分析，过期结果不能应用 | 卡片「作者还原 · 修改」，保存后只重新检查该仓库 | Core 批量取回回归；界面手动 |
+| 备份并 ff-only 应用 | 确认页「合入本机」 | UI `ReceiveUITests` 两条 |
+| 未检出的分支 | 直接用带旧值的 `update-ref` 更新，不碰工作区 | Core 未检出分支合入回归 |
+| 任务列表 | 侧栏「任务与恢复」，可按「需要处理」筛选 | UI `RecoveryUITests.testInterruptedPushVerifiedFromTaskCenter` |
+| 核验待核验推送、中断的合入 | 任务详情「重新核验」「核验当前状态」 | 同上（推送）；Core 中断合入核验回归 |
+| 重新打开计划、日志、实时事件 | 任务详情按钮；底部「实时事件」 | 手动 |
+| 进度、取消、待核验数量提醒 | 各确认面板进度；侧栏徽标与主界面提示条 | UI `RecoveryUITests.testInterruptedPushVerifiedFromTaskCenter`、`RepositoryDetailUITests.testLargeHistoryScanShowsProgressAndCancels` |
+| 选择 Git、Git / OpenSSH 信息、状态目录 | 设置 › 通用 | 手动 |
+| 完整备份、校验并恢复到新目录 | 设置 › 备份与恢复 | UI `SettingsUITests.testSettingsBackupAndRestoreToNewDirectory` |
+| 空间统计、保留、自动清理、固定、清理预览、压缩 | 设置 › 空间 | Core 空间管理回归；界面手动 |
+| 首次启动欢迎页、Git 检测 | 首次使用页 | UI `SendUITests.testFirstUseCreatesProjectPeerSettingsAndFirstSend` |
+| 菜单与快捷键，退出前取消 | 保留（⇧⌘O、⌘R、⌘,） | 手动 |
+| 错误弹窗里的「跳过待处理工作区」 | 确认页「本次跳过」 | UI `SendUITests.testDirtyRepositoryBlocksSendAndSkipContinues` |
+| 旧版本发布目标（新增） | 首次启动「归类旧的发布目标」 | UI `RecoveryUITests.testLegacyGroupsClassifiedOnFirstLaunch` |
+
+## 1.4.2 及以前
+
+### 阶段结果
 
 | 阶段 | 已实现行为 |
 |---|---|
@@ -17,7 +90,7 @@
 
 正式账号认证、正式签名和最低系统实机验证需要外部条件，见本页末尾。
 
-## 1.4.2 自动化证据
+### 1.4.2 自动化证据
 
 **94 个 Core tests、12 个 Release 桌面回归用例全量通过；CLI 六组完整双向流程通过。** 本轮文件保存在 `build/PerformanceOptimization-1.4.2/`：Core 全量 `core-final.log`，Release 桌面全量 `ui-full.log` / `UIFull.xcresult`，CLI `cli-acceptance.json`。逐用例结果和 SHA256 见 [`evidence/verification.json`](evidence/verification.json)。
 

@@ -1,7 +1,7 @@
 # Git Identity Bridge 前端重构设计（1.5.0）
 
 - 日期：2026-12-02
-- 状态：待确认
+- 状态：已确认，已实现
 - 原型：[`2026-12-02-ui-redesign-prototype.html`](2026-12-02-ui-redesign-prototype.html)（原型 v3，可点击，含「功能对照」页）
 - 依据：`AGENTS.md`、`DESIGN.md`、`DEVELOPMENT_PLAN.md`。安全规则以 AGENTS.md 为准；界面以本文和原型为准。
 

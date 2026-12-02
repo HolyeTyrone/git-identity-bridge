@@ -58,7 +58,28 @@ xcodebuild -project GitIdentityBridge.xcodeproj \
   -resultBundlePath build/UIAcceptance.xcresult test
 ```
 
-`resultBundlePath` 必须尚不存在；重复运行可使用新名字。UITests 自己新建临时工作区和 bare remote，并从 UI 执行 Push、拉回分析、查看计划和应用，验证实际源文件与 Git 配置。
+`resultBundlePath` 必须尚不存在；重复运行可使用新名字。UITests 自己新建临时工作区和 bare remote，从界面完成交给 B、从 B 取回、冲突处理、覆盖远端历史、核验与恢复，再用真实 Git 核对源仓库、远端和作者。
+
+1.5.0 的 14 条 UI tests：
+
+| 类 | 用例 |
+|---|---|
+| `LibraryUITests` | 侧栏项目编辑、移动与移除分组；主界面待取回 / 待交出与重新检查 |
+| `HandoffSetupUITests` | 交接设置的覆盖提示；电脑档案修改只在勾选时更新跟随默认的范围 |
+| `SendUITests` | 首次使用全流程；脏仓库阻断与本次跳过；覆盖远端历史的逐分支确认 |
+| `ReceiveUITests` | 快进 + 新分支 + 合并并还原作者；隔离副本中解决冲突 |
+| `RepositoryDetailUITests` | 本机默认身份与两步修改源 remote；24,001 个提交的完整扫描与取消 |
+| `RecoveryUITests` | 推送中断后在任务与恢复中核验；旧发布目标首次启动归类 |
+| `SettingsUITests` | 设置中备份并恢复到新目录 |
+
+UI tests 需要 macOS Automation Mode。未开启时，第一次运行会弹出系统授权框，批准后才能控制 App；不想每次授权，可由用户本人执行下面的命令（属于系统安全设置，需要管理员权限）。运行期间不要操作键盘和鼠标，否则输入会被打断。
+
+```sh
+automationmodetool                                               # 查看当前状态
+sudo automationmodetool enable-automationmode-without-authentication
+```
+
+只运行一条用例时加 `-only-testing:GitIdentityBridgeUITests/<类>/<用例>`；只检查能否编译用 `build-for-testing` 代替 `test`。
 
 Xcode 的 macOS UI test runner 自身采用 App Sandbox，不能使用 `/usr/bin/git` 的 xcrun wrapper。工程生成器在测试 scheme 内填写 `xcrun --find git` 的实际 binary 路径，fixture 与 App 均使用此路径。正式 App 的 Git 默认仍是 `/usr/bin/git`。
 

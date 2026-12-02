@@ -11,7 +11,7 @@ Git 仓库只包含源码、必要资源、工程、测试、脚本和文档。`
 - 本地发布物：[`dist/Git Identity Bridge.app`](<dist/Git Identity Bridge.app>)；压缩包：[`dist/GitIdentityBridge-arm64.zip`](dist/GitIdentityBridge-arm64.zip)。App 文件名、Finder/Dock 和应用菜单统一为「Git Identity Bridge」。
 - 源代码：`App/`、`Packages/GitBridgeCore/`、`UITests/`；Xcode 工程：`GitIdentityBridge.xcodeproj/`；完整源码包：[`dist/GitIdentityBridge-source.zip`](dist/GitIdentityBridge-source.zip)。
 - ZIP 校验：[`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt)，在 `dist/` 执行 `shasum -a 256 -c SHA256SUMS.txt`。
-- 需要可执行的 Git 2.39+，默认 `/usr/bin/git`，可在“设置与恢复”选择其他 Git。启动会在新建临时仓库中检测实际命令能力。
+- 需要可执行的 Git 2.39+，默认 `/usr/bin/git`，可在「设置 › 通用」选择其他 Git。启动会在新建临时仓库中检测实际命令能力。
 - 此版本使用 ad-hoc 本地签名；正式 Developer ID 签名与 notarization 需要相应证书和账号。
 
 ```sh
@@ -22,17 +22,16 @@ open 'dist/Git Identity Bridge.app'
 
 ## 已实现的流程
 
-1. 创建项目并勾选所属仓库，侧栏展开项目查看和选择多个 Git 文件夹；归属移动和折叠状态可重启恢复。查看 fetch/push remote、有效身份及配置来源、真实历史 Author/Committer/Co-Author、公钥与 agent 候选。
-2. 每个工作区配置多个目标；勾选全部本机分支或部分分支，默认发布到远端同名分支，也可逐项改名。历史姓名、邮箱与提交数直接列成 export/import 映射表，支持批量填充后逐项修改。Co-Author 可独立保留、移除、统一或映射；SSH profile 按目标独立绑定。
-3. 保存目标后，在目标页点击“预览并推送”；空远端显示“新建发布”。任何勾选工作区有 staged、unstaged、未忽略 untracked、冲突、进行中的 Git 操作或未支持能力，都会阻断整批。
-4. 用两端卡片查看源原 URL → 发布 URL、分支以及每个 Author/Committer/Co-Author 的姓名邮箱变化或协作者移除，再明确执行 Push。OID、规则版本和核验信息默认折叠；历史替换仍需单独确认 explicit lease 与旧远端 bundle。
-5. 显示扫描、远端读取、身份恢复、合并预演和最终复核的阶段与用时；执行期间可查看任务记录和打开 Finder。通过真实 Git 输出显示进度、取消进程组、复查远端 ref、逐目标保存 checkpoint。取消或断线后的结果可重新核验。
-6. 从目标拉回其他电脑的开发内容，只恢复新增节点的身份；已知节点直接复用原 canonical 对象。
-7. 在隔离副本中展示远端新增提交、增改删与重命名文件、实际身份恢复和应用后的本机文件变化，以及无变化、待发布、FF、三方候选或冲突结论。人工解决冲突也只操作 staging。
-8. 查看应用计划、再次复核源状态并保存恢复 bundle，再用 `merge --ff-only` 推进源分支。原 remote 与 identity 配置默认保留。
-9. 重启恢复任务、规则、每个目标的 map 与基线；支持完整状态备份、校验恢复到新目录、源路径重新定位及安全 staging 清理。
-10. 在“设置与恢复 → 打开空间与备份管理…”统计空间、固定备份、预览清理及压缩对象库。成功应用备份默认每个仓库分支保留最近 3 份，自动清理默认关闭；固定、失败、待核验与旧远端迁移备份保留，map/checkpoint 和旧版本不会被清理。
-11. 历史替换核验成功后，在成功结果卡复制供其他电脑使用的更新命令，按实际 URL/分支生成；同时明确说明本地提交与文件改动的覆盖后果。命令提示和成功记录可重启恢复。
+1.5.0 按「项目 × 另一台电脑」组织界面：A 电脑是主力机，把项目交给 B 时改写为 B 的作者并推送到 B 专用地址；B 的新提交取回后还原为 A 的身份再合入。没有异常时，日常取回是「点 1 次 → 确认 1 次」。
+
+1. **新建项目、添加电脑**：项目包含多个仓库（也可放在「未分组」）。电脑档案保存 B 的作者 / 提交者、地址模板 `{仓库名}` 和 SSH profile，可添加多台。
+2. **交接设置**：按「范围 × 电脑」保存默认值，每个仓库一行（地址、分支、B 上的作者、取回时还原为）；高级面板有精确映射表、远端分支改名、Co-Author 规则和单独 SSH key。「检查连接」一次只读检查全部仓库。
+3. **交给 B**：整批预检（任一仓库有未提交改动或进行中操作就停下，可「本次跳过」），每个仓库一张卡片显示地址、分支、提交数和作者对照，确认后推送并复查远端 ref。覆盖远端历史需逐分支确认 explicit lease，并先备份旧远端；完成后提供其他电脑的刷新命令。
+4. **从 B 取回**：只列出有新内容的仓库；快进、新分支、合并、冲突逐分支显示，带作者还原预览和差异窗口。冲突只在隔离副本中处理。确认后逐仓库备份，再 ff-only 推进或用带旧值的 `update-ref` 更新未检出的分支。
+5. **仓库详情**：工作区、有效身份及来源、本机默认身份、源 remote（两步修改）、交接分支状态、历史身份统计（完整扫描可取消）、未归类的旧目标。
+6. **任务与恢复**：核验结果未知的推送和中断的合入、重新打开或丢弃未执行的计划、固定恢复备份、实时事件与日志。
+7. **设置（⌘,）**：Git 与 OpenSSH、身份预设、完整备份及校验后恢复到新目录、空间统计与清理 / 压缩。
+8. **升级**：1.4.x 的发布目标组在首次启动时归类到电脑，只写绑定，不改远端和历史版本。
 
 ## 构建与验证
 
@@ -47,7 +46,7 @@ Scripts/package-app.sh Release
 
 所有自动化 Git 验证都创建临时工作区与本地 bare remote。桌面 tests 同样通过真实 Git 完成发布、协作者提交、拉回和应用，命令见 `docs/BUILD.md`。
 
-当前版本 **1.4.2 / build 9**：**94 个 Core tests、12 个 Release 桌面回归用例全量通过**；CLI 六组完整双向验收通过。按精确 HEAD 复用完整历史能力扫描，批量核验已有映射的真实对象，并合并 UI 进度更新；工作区即时状态与执行前复核继续保留。新增真实 24,001 提交的桌面扫描、导航及取消验收。性能对比见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
+当前版本 **1.5.0 / build 10**：**195 个 Core tests、14 个 Release 桌面回归用例全量通过**。桌面用例需要 macOS Automation Mode，见 [`docs/BUILD.md`](docs/BUILD.md)。性能对比见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
 
 保留原目标上的显式历史覆盖、空间统计、最近 3 份成功应用备份、手动固定、清理预览和保护全部映射版本的对象库压缩；自动清理默认关闭。历史替换成功后提供其他电脑的强制更新命令与复制按钮，重启后仍可查看。空间与恢复边界见 [`docs/STORAGE.md`](docs/STORAGE.md)。
 
