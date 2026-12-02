@@ -235,6 +235,17 @@ extension BridgeEngine {
             return try await self.analyzeSyncLocked(target: target, repositories: scope, progress: progress)
         }
     }
+    /// Batch receive: the plan's snapshots cover only the target's own branch, so applying one
+    /// branch of a repository never invalidates the plans of its other branches.
+    func analyzeBranchForBatch(targetID: UUID, progress: ProgressSink?) async throws -> SyncPlan {
+        let target = try await store.target(targetID)
+        var record = try await store.repository(target.repositoryID)
+        record.sourceRef = target.sourceRef
+        let scope = [record]
+        return try await withLocks([record.commonDirectory]) {
+            try await self.analyzeSyncLocked(target: target, repositories: scope, progress: progress)
+        }
+    }
     private func analyzeSyncLocked(target: PublishTarget, repositories: [RepositoryRecord], progress: ProgressSink?) async throws -> SyncPlan {
         let snapshots = try await inspector.preflight(repositories, progress: progress)
         guard let snapshot = snapshots.first(where: { $0.repositoryID == target.repositoryID && $0.selectedRef == target.sourceRef }), let localHead = snapshot.selectedOID else { throw BridgeError.invalid("选中源 ref 缺少 HEAD") }
