@@ -1,23 +1,6 @@
 import Foundation
 import GitBridgeCore
 
-struct TargetGroup: Identifiable {
-    var members: [PublishTarget]
-    var primary: PublishTarget { members.first(where: \.enabled) ?? members[0] }
-    var id: UUID { primary.presentationID }
-    var enabled: [PublishTarget] { members.filter(\.enabled) }
-}
-
-struct BranchChoice: Identifiable {
-    var sourceRef: String
-    var targetName: String
-    var selected: Bool
-    var exists: Bool
-    var id: String { sourceRef }
-    var name: String { String(sourceRef.dropFirst("refs/heads/".count)) }
-    var targetRef: String { fullRef(targetName) }
-}
-
 struct IdentityCandidate {
     var identity: Identity
     var count: Int

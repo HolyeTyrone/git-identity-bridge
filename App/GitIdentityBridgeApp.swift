@@ -1,35 +1,56 @@
 import SwiftUI
 import AppKit
+import GitBridgeCore
+import GitBridgeWorkflow
 
 @main
 struct GitIdentityBridgeApp: App {
-    @StateObject private var model = AppModel()
+    @State private var app: AppState?
+    @State private var launchError: String?
     @NSApplicationDelegateAdaptor(BridgeAppDelegate.self) private var delegate
+
+    init() {
+        do { _app = State(initialValue: AppState(engine: try AppActions.makeEngine())) }
+        catch { _launchError = State(initialValue: Redactor.clean(error.localizedDescription)) }
+    }
+
     var body: some Scene {
         WindowGroup {
-            WorkspaceView().environmentObject(model)
-                .frame(minWidth: 1060, minHeight: 700)
-                .task { delegate.model = model; await model.bootstrap() }
+            Group {
+                if let app {
+                    RootView().environment(app).onAppear { delegate.app = app }
+                } else {
+                    ContentUnavailableView("无法打开应用数据", systemImage: "exclamationmark.triangle", description: Text(launchError ?? ""))
+                }
+            }
+            .frame(minWidth: 1060, minHeight: 700)
         }
         .defaultSize(width: 1280, height: 840)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("添加 Git 文件夹…") { model.pickRepositories() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(model.isBusy)
-                Button("检查选中工作区") { model.checkSelected() }.keyboardShortcut("r", modifiers: [.command]).disabled(model.isBusy)
+                Button("添加仓库…") { app?.addRepositories(AppActions.chooseFolders(), to: app?.currentProjectID) }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("重新检查") { Task { await app?.recheck() } }
+                    .keyboardShortcut("r", modifiers: .command)
             }
-            CommandGroup(replacing: .appSettings) { Button("设置与恢复…") { model.showSettings = true }.keyboardShortcut(",") }
         }
     }
 }
 
 @MainActor
 final class BridgeAppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    var app: AppState?
+
+    /// A running operation is cancelled first; remote writes that already happened are verified independently.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isBusy else { return .terminateNow }
-        model.cancel()
-        Task { await model.waitForIdle(); sender.reply(toApplicationShouldTerminate: true) }
+        guard let app, app.tasks.isBusy else { return .terminateNow }
+        app.tasks.cancel()
+        Task {
+            await app.tasks.waitForIdle()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
