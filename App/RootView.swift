@@ -98,11 +98,6 @@ struct TaskCenterHost: View {
     var body: some View { ContentUnavailableView("任务与恢复", systemImage: "list.bullet") }
 }
 
-struct ReceiveHost: View {
-    let flow: ReceiveFlow
-    var body: some View { ContentUnavailableView("取回", systemImage: "arrow.down.circle").frame(width: 480, height: 300) }
-}
-
 struct LegacyHost: View {
     @Environment(AppState.self) private var app
     var body: some View { Color.clear.frame(width: 1, height: 1).onAppear { app.sheet = nil } }

@@ -34,6 +34,11 @@ struct GitIdentityBridgeApp: App {
                     .keyboardShortcut("r", modifiers: .command)
             }
         }
+
+        WindowGroup("差异", for: UUID.self) { $planID in
+            if let app, let planID { DiffWindow(planID: planID).environment(app) }
+        }
+        .defaultSize(width: 980, height: 640)
     }
 }
 
