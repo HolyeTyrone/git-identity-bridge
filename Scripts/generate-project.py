@@ -32,6 +32,7 @@ def file(path, kind):
 
 package = add("XCLocalSwiftPackageReference", "core", relativePath="Packages/GitBridgeCore")
 app_core = add("XCSwiftPackageProductDependency", "app-core", package=package, productName="GitBridgeCore")
+app_workflow = add("XCSwiftPackageProductDependency", "app-workflow", package=package, productName="GitBridgeWorkflow")
 test_core = add("XCSwiftPackageProductDependency", "test-core", package=package, productName="GitBridgeCore")
 app_files = [file(str(path.relative_to(root)), "sourcecode.swift") for path in sorted((root / "App").glob("*.swift"))]
 test_files = [file(str(path.relative_to(root)), "sourcecode.swift") for path in sorted((root / "UITests").glob("*.swift"))]
@@ -39,7 +40,7 @@ icon = file("App/Resources/AppIcon.icns", "image.icns")
 info = file("App/Resources/Info.plist", "text.plist.xml")
 app_sources = add("PBXSourcesBuildPhase", "app-sources", buildActionMask=2147483647, files=[add("PBXBuildFile", key, fileRef=key) for key in app_files], runOnlyForDeploymentPostprocessing=0)
 test_sources = add("PBXSourcesBuildPhase", "test-sources", buildActionMask=2147483647, files=[add("PBXBuildFile", key, fileRef=key) for key in test_files], runOnlyForDeploymentPostprocessing=0)
-app_frameworks = add("PBXFrameworksBuildPhase", "app-frameworks", buildActionMask=2147483647, files=[add("PBXBuildFile", "app-core", productRef=app_core)], runOnlyForDeploymentPostprocessing=0)
+app_frameworks = add("PBXFrameworksBuildPhase", "app-frameworks", buildActionMask=2147483647, files=[add("PBXBuildFile", "app-core", productRef=app_core), add("PBXBuildFile", "app-workflow", productRef=app_workflow)], runOnlyForDeploymentPostprocessing=0)
 test_frameworks = add("PBXFrameworksBuildPhase", "test-frameworks", buildActionMask=2147483647, files=[add("PBXBuildFile", "test-core", productRef=test_core)], runOnlyForDeploymentPostprocessing=0)
 resources = add("PBXResourcesBuildPhase", "resources", buildActionMask=2147483647, files=[add("PBXBuildFile", "icon", fileRef=icon)], runOnlyForDeploymentPostprocessing=0)
 helpers = add("PBXShellScriptBuildPhase", "helpers", buildActionMask=2147483647, files=[], inputPaths=[], outputPaths=[], runOnlyForDeploymentPostprocessing=0, alwaysOutOfDate=1, name="Build and embed arm64 helpers", shellPath="/bin/bash", shellScript='"$SRCROOT/Scripts/embed-helpers.sh"')
@@ -59,7 +60,7 @@ def configs(name, extra):
 
 app_settings = {"PRODUCT_NAME": "Git Identity Bridge", "EXECUTABLE_NAME": "$(TARGET_NAME)", "PRODUCT_BUNDLE_IDENTIFIER": "dev.gitidentitybridge.app", "INFOPLIST_FILE": "App/Resources/Info.plist", "GENERATE_INFOPLIST_FILE": "NO", "ENABLE_APP_SANDBOX": "NO", "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/../Frameworks"]}
 test_settings = {"PRODUCT_NAME": "$(TARGET_NAME)", "PRODUCT_BUNDLE_IDENTIFIER": "dev.gitidentitybridge.uitests", "GENERATE_INFOPLIST_FILE": "YES", "TEST_TARGET_NAME": "GitIdentityBridge", "ENABLE_APP_SANDBOX": "NO", "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]}
-app_target = add("PBXNativeTarget", "app", buildConfigurationList=configs("app", app_settings), buildPhases=[app_sources, app_frameworks, resources, helpers], buildRules=[], dependencies=[], name="GitIdentityBridge", packageProductDependencies=[app_core], productName="Git Identity Bridge", productReference=app_product, productType="com.apple.product-type.application")
+app_target = add("PBXNativeTarget", "app", buildConfigurationList=configs("app", app_settings), buildPhases=[app_sources, app_frameworks, resources, helpers], buildRules=[], dependencies=[], name="GitIdentityBridge", packageProductDependencies=[app_core, app_workflow], productName="Git Identity Bridge", productReference=app_product, productType="com.apple.product-type.application")
 project_id = ident("PBXProject", "project")
 proxy = add("PBXContainerItemProxy", "app", containerPortal=project_id, proxyType=1, remoteGlobalIDString=app_target, remoteInfo="GitIdentityBridge")
 dependency = add("PBXTargetDependency", "app", target=app_target, targetProxy=proxy)

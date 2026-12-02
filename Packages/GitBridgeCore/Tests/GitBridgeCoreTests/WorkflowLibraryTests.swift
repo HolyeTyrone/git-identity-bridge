@@ -1,0 +1,121 @@
+import XCTest
+@testable import GitBridgeCore
+@testable import GitBridgeWorkflow
+
+final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
+    @MainActor func testReloadGroupsRepositoriesByScope() async throws {
+        let f = try await GitFixture.make()
+        let tools = try await f.addSource("工具 仓库")
+        let loose = try await f.addSource("草稿")
+        let project = try await f.engine.saveProject(ProjectRecord(name: "项目甲"), repositoryIDs: [f.repository.id, tools.id])
+        let library = LibraryStore(engine: f.engine)
+        try await library.reload()
+        XCTAssertEqual(Set(library.repositories(in: .project(project.id)).map(\.id)), [f.repository.id, tools.id])
+        XCTAssertEqual(library.ungrouped().map(\.id), [loose.id])
+        XCTAssertEqual(library.repositories(in: .repository(loose.id)).map(\.id), [loose.id])
+        XCTAssertEqual(library.scope(of: loose.id), .repository(loose.id))
+        XCTAssertEqual(library.scope(of: tools.id), .project(project.id))
+        XCTAssertEqual(library.projects.map(\.name), ["项目甲"])
+    }
+
+    @MainActor func testPerformSerializesCancelsAndRedactsErrors() async throws {
+        let f = try await GitFixture.make()
+        let tasks = TaskCenter(engine: f.engine)
+        let running = Task { await tasks.perform("长操作") { try await Task.sleep(for: .seconds(30)) } }
+        while !tasks.isBusy { await Task.yield() }
+        XCTAssertEqual(tasks.activeTitle, "长操作")
+        let refused = await tasks.perform("第二个") {}
+        XCTAssertFalse(refused)
+        XCTAssertTrue(tasks.lastError?.contains("已有操作在进行") == true, "\(tasks.lastError ?? "")")
+        tasks.cancel()
+        let finished = await running.value
+        XCTAssertFalse(finished)
+        XCTAssertEqual(tasks.lastError, "已取消")
+        XCTAssertFalse(tasks.isBusy)
+        let failed = await tasks.perform("失败") { throw BridgeError.invalid("推送失败 token=ghp_abcdef123456") }
+        XCTAssertFalse(failed)
+        XCTAssertFalse(tasks.lastError?.contains("ghp_abcdef123456") ?? true)
+        XCTAssertTrue(tasks.lastError?.contains("推送失败") == true)
+        let succeeded = await tasks.perform("成功") {}
+        XCTAssertTrue(succeeded)
+    }
+
+    func testPresentationPills() throws {
+        let repository = UUID(), group = UUID()
+        func target(_ ref: String) -> PublishTarget {
+            PublishTarget(repositoryID: repository, name: "B 电脑", url: "/tmp/b.git", sourceRef: ref, targetRef: ref,
+                          rules: IdentityRules(author: .preserve, committer: .preserve, importAuthor: .preserve, importCommitter: .preserve), groupID: group)
+        }
+        func status(_ branches: [(String, BranchHandoffState)], remote: [String] = [], local: [String] = [], error: String? = nil, bound: Bool = true) -> RepositoryHandoffStatus {
+            RepositoryHandoffStatus(repositoryID: repository, groupID: bound ? group : nil, currentBranch: "refs/heads/main", issues: [],
+                                    branches: branches.map { BranchHandoffStatus(target($0.0), $0.1) }, newRemoteBranches: remote, newLocalBranches: local, connectionError: error)
+        }
+        func texts(_ value: RepositoryHandoffStatus?) -> [String] { Presentation.peer(value, peerName: "B 电脑").map(\.text) }
+        XCTAssertEqual(texts(nil), ["未设置交接"])
+        XCTAssertEqual(texts(status([], bound: false)), ["未设置交接"])
+        XCTAssertEqual(texts(status([], error: "超时")), ["连接失败"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .synced)])), ["已同步"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .remoteAhead(1)), ("refs/heads/dev", .remoteAhead(2))])), ["↓ 3 个新提交"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .diverged(remote: 1, local: 2))])), ["需合并 · B 电脑 1 / 本机 2"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .localAhead(3))])), ["↑ 3 个待交出"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .notPublished)])), ["未交给过 B 电脑"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .remoteRewritten), ("refs/heads/x", .localRewritten)])), ["远端历史已变化", "本机历史不连续"])
+        XCTAssertEqual(texts(status([("refs/heads/develop", .remoteDeleted), ("refs/heads/old", .localDeleted)])), ["B 电脑 上已删除 develop", "本机已删除 old"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .error("x"))])), ["检查失败"])
+        XCTAssertEqual(texts(status([("refs/heads/main", .synced)], remote: ["refs/heads/feature", "refs/heads/fix"], local: ["refs/heads/topic"])),
+                       ["新分支 feature、fix", "本机新分支 topic"])
+        XCTAssertEqual(Presentation.peer(status([("refs/heads/main", .remoteAhead(1))]), peerName: "B").first?.tone, .incoming)
+        XCTAssertEqual(Presentation.peer(status([("refs/heads/main", .localAhead(1))]), peerName: "B").first?.tone, .outgoing)
+        XCTAssertEqual(Presentation.peer(status([("refs/heads/main", .synced)]), peerName: "B").first?.tone, .success)
+
+        XCTAssertEqual(Presentation.local(status([])).text, "main")
+        var dirty = status([])
+        dirty.issues = [PreflightIssue(path: "/r", reason: "未提交", file: "a.txt"), PreflightIssue(path: "/r", reason: "未提交", file: "b.txt")]
+        XCTAssertEqual(Presentation.local(dirty).text, "2 个未提交")
+        dirty.issues = [PreflightIssue(path: "/r", reason: "进行中：rebase", file: nil)]
+        XCTAssertEqual(Presentation.local(dirty).text, "进行中：rebase")
+        XCTAssertEqual(Presentation.local(dirty).tone, .warning)
+
+        XCTAssertEqual([SyncOutcome.fastForward, .mergeReady, .conflicts, .createBranch, .alreadyIntegrated, .noChanges].map { Presentation.outcome($0).text },
+                       ["快进", "合并 · 无冲突", "冲突", "新分支", "已包含", "无新内容"])
+        XCTAssertEqual([PublishMode.incremental, .initial, .migration].map { Presentation.mode($0).text }, ["追加", "首次推送", "覆盖历史"])
+        XCTAssertEqual(Presentation.mode(.migration).tone, .danger)
+        XCTAssertEqual([PlanningFailureKind.remoteAhead, .localHistoryChanged, .remoteHistoryChanged, .baselineMissing, .authentication, .other].map { Presentation.failure($0).text },
+                       ["需先取回", "历史不连续", "远端历史已变化", "缺少同步基线", "认证失败", "无法推送"])
+        XCTAssertEqual(Presentation.failure(nil).text, "无法推送")
+        let someone = Identity(name: "林", email: "lin@a.test")
+        XCTAssertEqual([nil, .localDefault, .reverseMapping, .preserve, .identity(someone), .explicit(author: .preserve, committer: .preserve)].map { Presentation.restore($0) },
+                       ["跟随默认", "本机默认", "按映射反向", "保留原样", "指定：林", "单独设置"])
+        var unified = target("refs/heads/main")
+        unified.rules.author = .unify(Identity(name: "B 名", email: "b@b.test"))
+        XCTAssertEqual(Presentation.author(local: someone, target: unified), "林 → B 名")
+        unified.rules.author = .mapping([])
+        XCTAssertEqual(Presentation.author(local: someone, target: unified), "林 → 映射")
+        XCTAssertEqual(Presentation.author(local: nil, target: nil), "—")
+    }
+
+    func testTemplateDisplayRoundTrip() {
+        XCTAssertEqual(Presentation.displayTemplate("git@b.test:x/{repoName}.git"), "git@b.test:x/{仓库名}.git")
+        XCTAssertEqual(Presentation.storedTemplate("git@b.test:x/{仓库名}.git"), "git@b.test:x/{repoName}.git")
+        XCTAssertEqual(Presentation.storedTemplate(Presentation.displayTemplate("/B/{repoName}/{repoName}.git")), "/B/{repoName}/{repoName}.git")
+        XCTAssertEqual(Presentation.branch("refs/heads/feature/x"), "feature/x")
+        XCTAssertEqual(Presentation.branch("main"), "main")
+    }
+
+    @MainActor func testCreatePeerFromLegacyGroupPrefillsAuthorAndBinds() async throws {
+        let f = try await GitFixture.make()
+        let target = try await f.target()
+        _ = try await f.engine.savePeer(PeerProfile(name: "目标 A", initial: HandoffSettings(author: f.bAuthor)))
+        let library = LibraryStore(engine: f.engine)
+        try await library.reload()
+        let group = try XCTUnwrap(library.unboundGroups.first)
+        let peer = try await library.createPeer(from: group)
+        XCTAssertEqual(peer.name, "目标 A 2")
+        XCTAssertEqual(peer.initial.author, f.publicAuthor)
+        XCTAssertEqual(peer.initial.urlTemplate, "")
+        XCTAssertNotNil(library.peers.first { $0.id == peer.id }?.binding(for: f.repository.id))
+        XCTAssertTrue(library.unboundGroups.isEmpty)
+        let stored = try await f.engine.store.target(target.id)
+        XCTAssertEqual(stored.epochID, target.epochID)
+    }
+}
