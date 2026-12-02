@@ -123,6 +123,44 @@ public actor BridgeEngine {
         guard ref.hasPrefix("refs/heads/"), !ref.contains("\0") else { throw BridgeError.invalid("V1 按显式 refs/heads/ 分支同步") }
         _ = try await runner.run(["check-ref-format", ref]).checked()
     }
+    /// Branch names and OIDs of the source repository, read without copying any objects.
+    func localBranchHeads(_ git: GitClient) async throws -> [String: String] {
+        var heads: [String: String] = [:]
+        for line in try await git.text(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"]).split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let oid = String(parts[1]); try ObjectID.validate(oid)
+            heads[String(parts[0])] = oid
+        }
+        return heads
+    }
+    /// A branch that does not exist yet must be creatable by plain `git branch`: a valid branch
+    /// name (not only a valid refname) and no directory/file conflict with existing branches.
+    func validateNewLocalBranch(_ ref: String, existing: Set<String>) async throws {
+        try await validateRef(ref)
+        let name = String(ref.dropFirst("refs/heads/".count))
+        guard !existing.contains(ref) else { throw BridgeError.stale("源工作区已存在分支 \(name)，停止覆盖创建；请重新分析") }
+        let formatted = try await runner.run(["check-ref-format", "--branch", name])
+        guard formatted.exitCode == 0, formatted.text == name else {
+            throw BridgeError.invalid("“\(name)” 不能作为本机分支名创建，请选择其他本机分支名")
+        }
+        if let conflict = existing.sorted().first(where: { $0.hasPrefix(ref + "/") || ref.hasPrefix($0 + "/") }) {
+            throw BridgeError.invalid("本机分支 \(conflict.dropFirst("refs/heads/".count)) 与新分支 \(name) 路径冲突（Git 不能同时存在 a 与 a/b），请选择其他本机分支名")
+        }
+    }
+    /// Best-effort removal of an analysis-scoped ref namespace; survives task cancellation.
+    func removeAnalysisRefs(_ namespace: String, in git: GitClient, log: TaskLog) async {
+        let failure: String? = await Task.detached {
+            do {
+                let refs = try await git.text(["for-each-ref", "--format=%(refname)", namespace]).split(separator: "\n").map(String.init)
+                guard !refs.isEmpty else { return nil }
+                let commands = ["start"] + refs.map { "delete \($0)" } + ["prepare", "commit"]
+                _ = try await git.checked(["update-ref", "--stdin"], input: Data((commands.joined(separator: "\n") + "\n").utf8))
+                return nil
+            } catch { return error.localizedDescription }
+        }.value
+        if let failure { log.emit(ProgressEvent(stage: "清理临时 ref", message: "未能删除 \(namespace)：\(failure)")) }
+    }
     func withLocks<T: Sendable>(_ keys: [String], body: @Sendable () async throws -> T) async throws -> T {
         guard !isClosed else { throw BridgeError.invalid("此 engine 已关闭") }
         let ordered = Array(Set(keys)).sorted()

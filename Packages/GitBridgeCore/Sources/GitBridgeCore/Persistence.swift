@@ -206,10 +206,44 @@ public actor BridgeStore {
             guard confirmed.targetID == expectedTarget.id else {
                 throw BridgeError.mapping("新分支基线与目标 ID 不一致")
             }
+            let baseline = try epoch(confirmed.epochID)
+            guard baseline.targetID == expectedTarget.id, baseline.repositoryID == expectedTarget.repositoryID,
+                  baseline.sourceRef == expectedTarget.sourceRef, baseline.targetRef == expectedTarget.targetRef,
+                  try TargetURL.normalized(baseline.url) == TargetURL.normalized(expectedTarget.url),
+                  baseline.rules.hasSameImportIdentity(as: expectedTarget.rules) else {
+                throw BridgeError.mapping("新分支基线的映射版本与目标配置不一致")
+            }
+            try requireUniqueEnabledDestination(expectedTarget)
             var activated = expectedTarget
             activated.enabled = true
+            // The baseline epoch holds exactly the confirmed and restored maps of the applied
+            // preview. Make it the target's current epoch together with the checkpoint, so a later
+            // publish reuses it instead of inheriting into an epoch with stale preview maps.
+            // An import-only epoch (pending export migration) keeps the configured target epoch.
+            if baseline.url == expectedTarget.url, baseline.rules == expectedTarget.rules {
+                activated.epochID = baseline.id
+                try saveEpoch(MappingEpoch(target: activated))
+            }
             try connection.execute("UPDATE targets SET json=? WHERE id=?", values: [try Codec.encode(activated), Self.key(activated.id)])
             try saveCheckpoint(confirmed)
+        }
+    }
+    /// One remote branch may be managed by at most one enabled target (normalized URL + ref).
+    func requireUniqueEnabledDestination(_ candidate: PublishTarget) throws {
+        let destination = try TargetURL.normalized(candidate.url) + "#" + candidate.targetRef
+        for other in try targets() where other.id != candidate.id && other.enabled {
+            if (try? TargetURL.normalized(other.url) + "#" + other.targetRef) == destination {
+                throw BridgeError.invalid("此远端分支已由另一个启用目标管理（\(other.displayName)）；请停用重复配置后再拉回或应用")
+            }
+        }
+    }
+    /// Discovery rows use a derived id. Rows from earlier builds used the group id itself
+    /// (which can equal a target id shared with its ssh-diagnostic row); only such an old
+    /// discovery row is retired, so a group never has two discovery rows.
+    func saveRemoteBranchDiscovery(_ discovery: RemoteBranchDiscovery, id: UUID) throws {
+        try connection.transaction {
+            try connection.execute("DELETE FROM plans WHERE id=? AND kind=?", values: [Self.key(discovery.groupID), Data("remote-branch-discovery".utf8)])
+            try savePlan(discovery, id: id, kind: "remote-branch-discovery")
         }
     }
     public func saveTask(_ task: BridgeTask) throws {

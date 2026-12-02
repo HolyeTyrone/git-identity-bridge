@@ -178,7 +178,9 @@ public struct HistoryRewriteEngine: Sendable {
         try await store.saveMappings(inherited)
     }
 
-    func inheritCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], into epoch: MappingEpoch, localBranchHeads: [String], sourceGit: GitClient) async throws {
+    /// Collects (and verifies against real objects) the confirmed ancestry maps of the donor
+    /// branches. Nothing is saved; the caller chooses the epoch and re-keys the maps.
+    func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient) async throws -> [CommitMapping] {
         guard !sources.isEmpty, !localBranchHeads.isEmpty else {
             throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步基线")
         }
@@ -189,9 +191,9 @@ public struct HistoryRewriteEngine: Sendable {
 
         for entry in sources {
             let checkpoint = entry.checkpoint, baseline = entry.baseline
-            guard baseline.repositoryID == epoch.repositoryID,
-                  try TargetURL.normalized(baseline.url) == TargetURL.normalized(epoch.url),
-                  baseline.rules.hasSameExportIdentity(as: epoch.rules) else {
+            guard baseline.repositoryID == repositoryID,
+                  try TargetURL.normalized(baseline.url) == TargetURL.normalized(url),
+                  baseline.rules.hasSameExportIdentity(as: rules) else {
                 throw BridgeError.mapping("跨分支继承要求同一仓库、同一目标 URL 与一致的导出身份规则")
             }
             let previous = try await store.mappings(epochID: baseline.id)
@@ -212,7 +214,7 @@ public struct HistoryRewriteEngine: Sendable {
                 let canonicalObjects = try await GitObjects.batch(chunk.map(\.canonical), in: sourceGit)
                 let publishedObjects = try await GitObjects.batch(chunk.map(\.published), in: entry.git)
                 for index in chunk.indices {
-                    var map = chunk[index]
+                    let map = chunk[index]
                     let canonical = try CommitObject(data: canonicalObjects[index].data)
                     let published = try CommitObject(data: publishedObjects[index].data)
                     let expectedParents = try published.parents.map { parent -> String in
@@ -225,7 +227,6 @@ public struct HistoryRewriteEngine: Sendable {
                           canonical.parents == expectedParents else {
                         throw BridgeError.mapping("基准映射的真实 tree 或 parent 不一致，停止继承")
                     }
-                    map.epochID = epoch.id
                     if let existing = collectedByPublished[map.published], existing.canonical != map.canonical {
                         throw BridgeError.mapping("跨分支基准存在反向映射歧义：\(map.published)")
                     }
@@ -237,8 +238,7 @@ public struct HistoryRewriteEngine: Sendable {
                 }
             }
         }
-        let sorted = collectedByPublished.values.sorted { $0.published < $1.published }
-        try await store.saveMappings(sorted)
+        return collectedByPublished.values.sorted { $0.published < $1.published }
     }
 
     public func restoreFromConfirmedAncestry(remoteHead: String, excludingRemoteHeads: [String], epoch: MappingEpoch, git: GitClient, taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {

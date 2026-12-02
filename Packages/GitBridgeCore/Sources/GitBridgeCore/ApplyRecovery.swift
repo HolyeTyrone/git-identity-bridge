@@ -51,6 +51,11 @@ extension BridgeEngine {
             }
         }
         try await validateSyncPlanConfiguration(plan)
+        if try await store.checkpoint(plan.target.id) == nil {
+            // This apply activates a pending branch target; refuse before touching the source repo
+            // when another enabled target already manages the remote branch (re-checked on activation).
+            try await store.requireUniqueEnabledDestination(plan.target)
+        }
         let auth = try await ssh.prepare(target: plan.target, source: repository, runner: runner)
         guard auth.fingerprint == plan.authentication.fingerprint else { throw BridgeError.stale("认证配置在预演后改变") }
         let publish = managedGit(publishURL(plan.target, epochID: plan.epochID), authentication: auth)
@@ -68,6 +73,7 @@ extension BridgeEngine {
         if isCreatingBranch {
             let refExists = try await original.run(["show-ref", "--verify", "--quiet", plan.target.sourceRef]).exitCode == 0
             guard !refExists else { throw BridgeError.stale("源工作区已存在分支 \(plan.target.sourceBranch)，停止覆盖创建；请重新分析") }
+            try await validateNewLocalBranch(plan.target.sourceRef, existing: Set(try await localBranchHeads(original).keys))
         }
         progress?(ProgressEvent(stage: "保存恢复信息", message: "创建源分支 bundle、index 与 ref 快照"))
         let bundle = relative + "/before-source.bundle"
@@ -91,6 +97,10 @@ extension BridgeEngine {
             try await inspector.revalidate(plan.snapshots, repositories: records, progress: { log.emit($0) })
             _ = try await updateTask(id, state: .running, detail: isCreatingBranch ? "受控导入恢复对象并创建本机新分支" : "受控导入候选；源工作区只执行 ff-only")
             log.emit(ProgressEvent(taskID: id, stage: "导入隔离候选", message: "只导入候选对象与计划中的临时 ref"))
+            if isCreatingBranch {
+                // Last check before the first write to the source repository.
+                try await validateNewLocalBranch(plan.target.sourceRef, existing: Set(try await localBranchHeads(original).keys))
+            }
             mutated = true
             _ = try await original.checked(["-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", sourceURL(repository.id).path, "\(candidate):\(recovery.temporaryRef)"])
             try await inspector.revalidate(plan.snapshots, repositories: records, progress: { log.emit($0) })
