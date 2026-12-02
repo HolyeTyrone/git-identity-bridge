@@ -248,3 +248,15 @@ public struct HandoffScopeUsage: Codable, Hashable, Sendable {
     public var followingRepositoryIDs: [UUID]
     public var hasStoredDefaults: Bool
 }
+
+/// A publish-target group from before 1.5.0 that no peer claims yet.
+public struct LegacyTargetGroup: Codable, Hashable, Identifiable, Sendable {
+    public var groupID: UUID
+    public var repositoryID: UUID
+    public var name: String
+    public var url: String
+    public var branchCount: Int
+    public var enabledBranches: [String]
+    public var lastSynced: Date?
+    public var id: UUID { groupID }
+}

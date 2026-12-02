@@ -282,4 +282,40 @@ extension BridgeEngine {
     static func sameSSH(_ a: SSHProfile, _ b: SSHProfile) -> Bool {
         a.mode == b.mode && a.useSystemSSH == b.useSystemSSH && (a.mode == .automatic || a.keyPath == b.keyPath)
     }
+
+    /// Groups of visible repositories with at least one enabled target and no peer binding.
+    public func unboundTargetGroups() async throws -> [LegacyTargetGroup] {
+        let bound = Set(try await peers().flatMap { $0.bindings.map(\.groupID) })
+        let names = Dictionary(uniqueKeysWithValues: try await store.repositories().map { ($0.id, $0.name) })
+        let targets = try await store.targets().filter { names[$0.repositoryID] != nil && !bound.contains($0.presentationID) }
+        var groups: [LegacyTargetGroup] = []
+        for (groupID, members) in Dictionary(grouping: targets, by: \.presentationID) {
+            guard let primary = members.first(where: \.enabled) else { continue }
+            var lastSynced: Date?
+            for member in members {
+                if let checkpoint = try await store.checkpoint(member.id) { lastSynced = max(lastSynced ?? checkpoint.updated, checkpoint.updated) }
+            }
+            groups.append(LegacyTargetGroup(groupID: groupID, repositoryID: primary.repositoryID, name: primary.name, url: primary.url, branchCount: members.count,
+                                            enabledBranches: members.filter(\.enabled).map(\.sourceRef).sorted(), lastSynced: lastSynced))
+        }
+        return groups.sorted { (names[$0.repositoryID] ?? "", $0.name, $0.groupID.uuidString) < (names[$1.repositoryID] ?? "", $1.name, $1.groupID.uuidString) }
+    }
+
+    /// Legacy classification: records which peer a group belongs to. Writes only the binding;
+    /// targets, epochs, maps and checkpoints stay as they are.
+    public func bindTargetGroup(groupID: UUID, to peerID: UUID) async throws {
+        try await withLocks(["configuration"]) {
+            var peer = try await self.peer(peerID)
+            let members = try await self.store.targets().filter { $0.presentationID == groupID }
+            guard let primary = members.first(where: \.enabled) ?? members.first else { throw BridgeError.invalid("发布目标组不存在") }
+            let all = try await self.peers()
+            guard all.allSatisfy({ !$0.bindings.contains { $0.groupID == groupID } }) else { throw BridgeError.invalid("这个发布目标已归类到一台电脑") }
+            guard peer.binding(for: primary.repositoryID) == nil else { throw BridgeError.invalid("这个仓库已有交给「\(peer.name)」的发布目标") }
+            peer.bindings.append(HandoffBinding(groupID: groupID, repositoryID: primary.repositoryID, urlFollowsDefault: false, identityFollowsDefault: false,
+                                                sshFollowsDefault: false, restore: .explicit(author: primary.rules.importAuthor, committer: primary.rules.importCommitter),
+                                                branchMode: .selected))
+            try peer.validate()
+            try await self.store.savePlan(peer, id: peer.id, kind: Self.peerKind)
+        }
+    }
 }
