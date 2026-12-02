@@ -237,4 +237,6 @@ App：使用 `xcodebuild -project GitIdentityBridge.xcodeproj -scheme GitIdentit
 
 1.1.0 Release 独立运行时通过 UI 向两个本地目标发布四个分支并复查 OID；每个目标分支的 tree 等于对应 source 分支，两个目标身份不同，四个 epoch/checkpoint 独立保存。source 全部 refs、index、工作文件、remote 和 identity 配置摘要保持。完整测试矩阵、限制与外部条件见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)，机器可读证据见 [`docs/evidence/verification.json`](docs/evidence/verification.json)。
 
+1.5.0（进行中）Core 交接层已完成：电脑档案、交接范围默认值与绑定（`plans` 新 kind，schema 仍为 2）、交接设置落地为发布目标组、跟随默认的重新落地、旧目标组归类、只读状态检查、批量取回（整批阻断、单分支失败隔离、固定合入顺序）、批量交出（结构化失败原因、「全部」模式补建目标、停止交接），以及未检出分支的带旧值 `update-ref` 合入。Core tests 166 个全部通过（新增 58 个真实仓库回归）。App 层按 `docs/superpowers/specs/2026-12-02-ui-redesign-design.md` 重写，另行编写计划。
+
 交付路径：`dist/Git Identity Bridge.app`、`dist/GitIdentityBridge-arm64.zip`、`dist/GitIdentityBridge-source.zip`。构建见 [`docs/BUILD.md`](docs/BUILD.md)，map/checkpoint 与备份恢复见 [`docs/RECOVERY.md`](docs/RECOVERY.md)。
