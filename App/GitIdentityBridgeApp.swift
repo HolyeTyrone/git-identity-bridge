@@ -39,6 +39,14 @@ struct GitIdentityBridgeApp: App {
             if let app, let planID { DiffWindow(planID: planID).environment(app) }
         }
         .defaultSize(width: 980, height: 640)
+
+        Settings {
+            if let app {
+                SettingsView().environment(app)
+            } else {
+                ContentUnavailableView("无法打开应用数据", systemImage: "exclamationmark.triangle", description: Text(launchError ?? ""))
+            }
+        }
     }
 }
 

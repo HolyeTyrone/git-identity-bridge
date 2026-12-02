@@ -88,12 +88,10 @@ struct SheetHost: View {
     }
 }
 
-// Pages that later tasks fill in.
 struct TaskCenterHost: View {
-    var body: some View { ContentUnavailableView("任务与恢复", systemImage: "list.bullet") }
+    var body: some View { TaskCenterView() }
 }
 
 struct LegacyHost: View {
-    @Environment(AppState.self) private var app
-    var body: some View { Color.clear.frame(width: 1, height: 1).onAppear { app.sheet = nil } }
+    var body: some View { LegacySheet() }
 }

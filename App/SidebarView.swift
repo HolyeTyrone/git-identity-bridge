@@ -73,6 +73,7 @@ struct SidebarView: View {
             .padding(.horizontal, 14).padding(.vertical, 5)
             .background(app.selection == .tasks ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
             .accessibilityIdentifier("sidebar-tasks")
+            .accessibilityValue("\(app.tasks.needsAttention.count)")
             SettingsLink { Label("设置", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading) }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 14).padding(.vertical, 5)
