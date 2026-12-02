@@ -36,7 +36,9 @@ extension BridgeEngine {
             let peer = try await self.peer(id)
             guard peer.bindings.isEmpty else { throw BridgeError.invalid("「\(peer.name)」仍有交接中的仓库，请先停止交接") }
             let defaults = try await self.store.plans(HandoffDefaults.self, kind: Self.handoffDefaultsKind).filter { $0.peerID == id }
-            try await self.store.deletePlans(ids: [id] + defaults.map { HandoffDefaults.planID(scope: $0.scope, peerID: id) })
+            let statuses = try await self.store.plans(HandoffStatus.self, kind: Self.handoffStatusKind).filter { $0.peerID == id }
+            try await self.store.deletePlans(ids: [id] + defaults.map { HandoffDefaults.planID(scope: $0.scope, peerID: id) }
+                                             + statuses.map { HandoffStatus.planID(scope: $0.scope, peerID: id) })
         }
     }
 
