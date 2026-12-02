@@ -47,7 +47,14 @@ public struct PublishBatch: Codable, Sendable, Identifiable {
 extension BridgeEngine {
     public func preparePublish(repositoryIDs: [UUID], targetIDs: Set<UUID>? = nil, replacementTargetIDs: Set<UUID> = [], progress: ProgressSink? = nil) async throws -> PublishBatch {
         let repositories = try await repositoryIDs.asyncMap { try await self.store.repository($0) }
-        let targets = try await store.targets().filter { repositoryIDs.contains($0.repositoryID) && $0.enabled && (targetIDs?.contains($0.id) ?? true) }
+        var selected = targetIDs ?? []
+        if targetIDs == nil { selected = Set(try await store.targets().filter { repositoryIDs.contains($0.repositoryID) }.map(\.id)) }
+        return try await preparePublish(records: repositories, targetIDs: selected, replacementTargetIDs: replacementTargetIDs, progress: progress)
+    }
+    /// The caller chooses each repository's preflight record (`sourceRef`), so a stale record ref never blocks.
+    func preparePublish(records repositories: [RepositoryRecord], targetIDs: Set<UUID>, replacementTargetIDs: Set<UUID>, progress: ProgressSink?) async throws -> PublishBatch {
+        let repositoryIDs = Set(repositories.map(\.id))
+        let targets = try await store.targets().filter { repositoryIDs.contains($0.repositoryID) && $0.enabled && targetIDs.contains($0.id) }
         guard !repositories.isEmpty, !targets.isEmpty else { throw BridgeError.invalid("请选择仓库并启用至少一个发布目标") }
         guard replacementTargetIDs.isSubset(of: Set(targets.map(\.id))) else { throw BridgeError.invalid("历史覆盖只能用于本次明确选中的启用分支") }
         return try await withLocks(repositories.map(\.commonDirectory)) {
