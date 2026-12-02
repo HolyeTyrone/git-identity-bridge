@@ -309,6 +309,8 @@ R1/R2 没有原始本机作者可供“找回”。应用按用户保存的导�
 
 应用前再次核对源 path、branch、HEAD、工作区状态和计划版本，保存外部 bundle、ref 和配置快照。将候选对象导入原仓库的临时应用 ref，再使用 Git 的 `merge --ff-only` 将原当前分支推进到已经预演好的候选。候选必须包含计划时的本机 tip，不能在原仓库直接进行有冲突风险的 merge/rebase。
 
+未检出的分支（包括 detached HEAD 时的所有分支）不经过工作区：候选导入临时 ref 后，先确认该分支没有被任何 linked worktree 检出，再用 `git update-ref refs/heads/<branch> <candidate> <计划时 OID>` 带旧值原子更新；随后核验分支 OID、HEAD、index、config 与工作区状态均未变化。当前检出的分支仍使用 `merge --ff-only`。
+
 应用命令不执行未纳入计划的项目 hooks；需要自定义 merge driver、filters、LFS 或 checkout 行为时必须先识别并验证配置等价。不能预演用一套规则、应用再用另一套规则而声称结果一致。
 
 成功后核对源 HEAD、tree、index、文件状态和 checkpoint，保留恢复记录；后续推送是另一个明确动作。

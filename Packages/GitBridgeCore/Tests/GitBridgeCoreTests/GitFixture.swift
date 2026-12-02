@@ -52,9 +52,9 @@ final class GitFixture: @unchecked Sendable {
         _ = try await git.checked(["add", "--", file]); _ = try await git.checked(["commit", "--no-gpg-sign", "-m", message])
         return try await git.oid("HEAD")!
     }
-    func target(remote: URL? = nil, name: String = "目标 A", author: Identity? = nil, committer: Identity? = nil) async throws -> PublishTarget {
+    func target(remote: URL? = nil, name: String = "目标 A", author: Identity? = nil, committer: Identity? = nil, branch: String = "main") async throws -> PublishTarget {
         let rules = IdentityRules(author: .unify(author ?? publicAuthor), committer: .unify(committer ?? publicCommitter), importAuthor: .unify(localAuthor), importCommitter: .unify(localCommitter))
-        return try await engine.saveTarget(PublishTarget(repositoryID: repository.id, name: name, url: (remote ?? remoteA).path, rules: rules))
+        return try await engine.saveTarget(PublishTarget(repositoryID: repository.id, name: name, url: (remote ?? remoteA).path, sourceRef: "refs/heads/\(branch)", targetRef: "refs/heads/\(branch)", rules: rules))
     }
     func publish(_ target: PublishTarget? = nil) async throws -> PublishBatch {
         let batch = try await engine.preparePublish(repositoryIDs: [repository.id], targetIDs: target.map { Set([$0.id]) })
@@ -69,8 +69,21 @@ final class GitFixture: @unchecked Sendable {
         _ = try await git(destination).checked(["config", "user.email", "collab@remote.test"])
         return destination
     }
-    func pushCollaborator(_ directory: URL, remote: URL? = nil) async throws {
-        _ = try await git(directory).checked(["push", "--", (remote ?? remoteA).path, "HEAD:refs/heads/main"])
+    func pushCollaborator(_ directory: URL, remote: URL? = nil, branch: String = "main") async throws {
+        _ = try await git(directory).checked(["push", "--", (remote ?? remoteA).path, "HEAD:refs/heads/\(branch)"])
+    }
+    /// HEAD (symbolic + OID), index and working files; refs are excluded so other branches may move.
+    func worktreeFingerprint(_ directory: URL) async throws -> String {
+        let git = git(directory)
+        var data = Data(try await git.run(["symbolic-ref", "-q", "HEAD"]).text.utf8)
+        data.append(contentsOf: (try await git.oid("HEAD") ?? "").utf8)
+        data.append(try Data(contentsOf: directory.appendingPathComponent(".git/index")))
+        for url in FileSystem.files(in: directory).sorted(by: { $0.path < $1.path }) where !url.path.contains("/.git/") {
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                data.append(contentsOf: url.path.utf8); data.append(try Data(contentsOf: url))
+            }
+        }
+        return Codec.digest(data)
     }
     func sourceFingerprint() async throws -> String {
         let git = git(source)
