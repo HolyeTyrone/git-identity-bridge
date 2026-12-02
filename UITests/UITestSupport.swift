@@ -186,8 +186,12 @@ class BridgeUITestCase: XCTestCase {
         let predicate = NSPredicate { object, _ in
             guard let application = object as? XCUIApplication else { return false }
             let label = application.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-            let value = application.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
-            return label.exists || value.exists || application.debugDescription.contains(text)
+            // Splitters and progress indicators carry numeric values; CONTAINS on a number throws inside the app and stalls
+            // the query for 60 s, so values are only matched on text elements.
+            let value = [application.staticTexts, application.textViews, application.textFields].contains { query in
+                query.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch.exists
+            }
+            return label.exists || value || application.debugDescription.contains(text)
         }
         let found = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: app)], timeout: timeout) == .completed
         if !found {

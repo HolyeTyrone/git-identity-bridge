@@ -80,7 +80,7 @@ struct TaskCenterView: View {
                 Text(task.updated.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }
             .width(min: 110, ideal: 140)
-            TableColumn("项目 · 仓库") { task in Text(place(task)).lineLimit(1) }
+            TableColumn("项目 · 仓库") { task in Text(place(task)).lineLimit(1).accessibilityIdentifier("task-row-\(task.id.uuidString)") }
             TableColumn("操作") { task in Text(Self.kindLabel(task.kind)) }
                 .width(min: 70, ideal: 100)
             TableColumn("状态") { task in StatusCapsule(Self.pill(task.state)) }

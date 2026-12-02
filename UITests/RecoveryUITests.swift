@@ -34,7 +34,7 @@ final class RecoveryUITests: BridgeUITestCase {
         try FileManager.default.moveItem(at: offline, to: remote)
 
         tasks.click()
-        let row = element("tasks-table", in: app).tableRows.firstMatch
+        let row = element("task-row-\(taskID.uuidString)", in: app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.click()
         let verify = button("task-verify", in: app)
