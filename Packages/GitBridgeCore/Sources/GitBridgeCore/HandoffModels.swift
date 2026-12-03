@@ -212,11 +212,11 @@ enum HandoffLanding {
             return Result(binding: binding, targets: existing.map { var target = $0; target.enabled = false; return target })
         }
         guard !enabledSourceRefs.isEmpty else { throw BridgeError.invalid("请为 \(repository.name) 至少选择一个分支") }
-        guard let url = draft.url ?? defaults.expandURL(repositoryName: repository.name) else { throw BridgeError.invalid("请填写 \(repository.name) 在 B 上的地址") }
+        guard let url = draft.url ?? defaults.expandURL(repositoryName: repository.name) else { throw BridgeError.invalid("请填写 \(repository.name) 在 \(peer.name) 上的地址") }
         do {
             if case .https = try TargetURL.parse(url), url.contains(where: \.isWhitespace) { throw BridgeError.invalid("HTTPS 地址不能包含空格，请单独填写") }
         } catch BridgeError.invalid(let text) {
-            throw BridgeError.invalid("\(repository.name) 的 B 地址无效：\(text)")
+            throw BridgeError.invalid("\(repository.name) 在 \(peer.name) 上的地址无效：\(text)")
         }
         let rules = try HandoffRules.make(defaults: defaults, draft: draft, repository: repository)
         let ssh = draft.ssh ?? defaults.ssh

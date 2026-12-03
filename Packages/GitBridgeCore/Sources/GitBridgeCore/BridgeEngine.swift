@@ -227,7 +227,7 @@ public actor BridgeEngine {
             ? [checkpoint.localHeadAtSync] : [checkpoint.localHeadAtSync, checkpoint.canonicalAnchor]
         for anchor in anchors {
             guard try await source.oid(anchor) == anchor else {
-                throw BridgeError.mapping("同步基线的本机提交对象不可用。请从完整同步备份恢复对象库，在独立目录核对源分支；不要删除现有 map/checkpoint。")
+                throw BridgeError.mapping("同步记录对应的本机提交对象不可用。请从完整同步备份恢复历史缓存，在独立目录核对源分支；不要删除现有映射与同步记录。")
             }
             guard try await source.isAncestor(anchor, localHead) else {
                 throw BridgeError.stale("源分支已不再包含上次同步后的本机历史（reset/rebase 或更换克隆）。如果这是你主动修改的历史，可在发布预览中选择“用当前本机历史覆盖远端…”，核对范围后明确确认。需要恢复旧历史时，请在“任务与恢复”查看最近应用记录，用恢复 bundle 在新目录核对。现有 map/checkpoint 保留。")

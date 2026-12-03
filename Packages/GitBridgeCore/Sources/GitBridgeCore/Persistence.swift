@@ -212,7 +212,7 @@ public actor BridgeStore {
         try connection.transaction {
             let expected = plan.expectedTarget
             guard try target(expected.id) == expected, try checkpoint(expected.id) == plan.expectedCheckpoint else {
-                throw BridgeError.stale("发布后目标配置或同步基线已改变；保留现有配置，请核验此任务")
+                throw BridgeError.stale("交出后目标配置或同步记录已改变；保留现有配置，请核验此任务")
             }
             guard confirmed.targetID == plan.target.id, confirmed.epochID == plan.target.epochID,
                   confirmed.canonicalAnchor == plan.snapshot.selectedOID, confirmed.remoteHead == plan.rewrite.head else {
@@ -232,17 +232,17 @@ public actor BridgeStore {
     func activateImportedBranchTarget(_ expectedTarget: PublishTarget, checkpoint confirmed: SyncCheckpoint) throws {
         try connection.transaction {
             guard try target(expectedTarget.id) == expectedTarget, try checkpoint(expectedTarget.id) == nil else {
-                throw BridgeError.stale("新分支目标配置或基线已改变；请重新分析后再应用")
+                throw BridgeError.stale("新分支目标配置或同步记录已改变；请重新检查后再合入")
             }
             guard confirmed.targetID == expectedTarget.id else {
-                throw BridgeError.mapping("新分支基线与目标 ID 不一致")
+                throw BridgeError.mapping("新分支同步记录与目标 ID 不一致")
             }
             let baseline = try epoch(confirmed.epochID)
             guard baseline.targetID == expectedTarget.id, baseline.repositoryID == expectedTarget.repositoryID,
                   baseline.sourceRef == expectedTarget.sourceRef, baseline.targetRef == expectedTarget.targetRef,
                   try TargetURL.normalized(baseline.url) == TargetURL.normalized(expectedTarget.url),
                   baseline.rules.hasSameImportIdentity(as: expectedTarget.rules) else {
-                throw BridgeError.mapping("新分支基线的映射版本与目标配置不一致")
+                throw BridgeError.mapping("新分支同步记录的映射版本与目标配置不一致")
             }
             try requireUniqueEnabledDestination(expectedTarget)
             var activated = expectedTarget

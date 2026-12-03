@@ -44,7 +44,7 @@ public final class SendFlow: Identifiable {
     }
 
     private var engine: BridgeEngine { library.engine }
-    public var peerName: String { library.peers.first { $0.id == peerID }?.name ?? "B" }
+    public var peerName: String { library.peers.first { $0.id == peerID }?.name ?? "另一台电脑" }
 
     public func start() async {
         phase = .checking; results = []; runnable = nil

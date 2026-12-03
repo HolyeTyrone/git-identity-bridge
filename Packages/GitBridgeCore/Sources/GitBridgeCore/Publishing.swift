@@ -87,14 +87,14 @@ extension BridgeEngine {
             do {
                 var repository = try await store.repository(target.repositoryID); repository.sourceRef = target.sourceRef
                 guard let snapshot = snapshots.first(where: { $0.repositoryID == repository.id && $0.selectedRef == target.sourceRef }), let head = snapshot.selectedOID else { throw BridgeError.invalid("计划缺少源快照") }
-                log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "\(target.displayName)：复制源对象并核对同步基线"))
+                log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "\(target.displayName)：复制源对象并核对同步记录"))
                 let source = try await snapshotSource(repository, expected: snapshot)
                 let checkpoint = try await store.checkpoint(target.id)
                 var baseline: MappingEpoch?
                 if let checkpoint {
                     let oldEpoch = try await store.epoch(checkpoint.epochID)
                     guard oldEpoch.targetID == target.id, oldEpoch.repositoryID == target.repositoryID else {
-                        throw BridgeError.mapping("同步基线不属于此仓库与发布目标，停止生成计划")
+                        throw BridgeError.mapping("同步记录不属于此仓库与发布目标，停止生成计划")
                     }
                     if !replacing, try TargetURL.normalized(oldEpoch.url) == TargetURL.normalized(target.url), oldEpoch.targetRef == target.targetRef, oldEpoch.sourceRef == target.sourceRef {
                         do { try await validateCanonicalContinuity(checkpoint, localHead: head, source: source) }
@@ -206,7 +206,7 @@ extension BridgeEngine {
         try await inspector.revalidate(batch.snapshots, repositories: records, progress: progress)
         for plan in plans {
             guard try await store.target(plan.target.id) == plan.expectedTarget else { throw BridgeError.stale("目标/规则/profile 已修改，请重新生成计划") }
-            guard try await store.checkpoint(plan.target.id) == plan.expectedCheckpoint else { throw BridgeError.stale("同步基线已更新，请重新生成计划") }
+            guard try await store.checkpoint(plan.target.id) == plan.expectedCheckpoint else { throw BridgeError.stale("同步记录已更新，请重新生成计划") }
             if plan.mode == .migration, !approvedMigrations.contains(plan.target.id) { throw BridgeError.invalid("历史替换需要在 UI 对此目标明确确认 lease 迁移计划") }
         }
         var results: [BridgeTask] = []
@@ -259,7 +259,7 @@ extension BridgeEngine {
                                                     localHeadAtSync: plan.snapshot.selectedOID!, tree: confirmedMap.tree, updated: Date(), operation: "push")
                     do { try await store.confirmPublication(plan, checkpoint: checkpoint) }
                     catch {
-                        results.append(try await updateTask(plan.id, state: .unknown, detail: "远端 ref 已核验为发布结果，但保存同步基线未完成：\(error.localizedDescription)；请重新核验此任务")); continue
+                        results.append(try await updateTask(plan.id, state: .unknown, detail: "远端 ref 已核验为发布结果，但保存同步记录未完成：\(error.localizedDescription)；请重新核验此任务")); continue
                     }
                     results.append(try await updateTask(plan.id, state: .succeeded, detail: "远端 ref 已核验：\(plan.rewrite.head)"))
                     if let process {
@@ -306,15 +306,15 @@ extension BridgeEngine {
                 let commit = try await GitObjects.commit(plan.rewrite.head, in: git)
                 let current = try await self.store.checkpoint(plan.target.id)
                 if current?.remoteHead == observed && current?.epochID == plan.target.epochID {
-                    return try await self.updateTask(taskID, state: .succeeded, detail: "远端为计划 OID，已存在经核验的 checkpoint；保留其较晚的本机观察基线")
+                    return try await self.updateTask(taskID, state: .succeeded, detail: "远端为计划提交，已存在经核验的同步记录；保留较晚的本机记录")
                 }
                 if current == plan.expectedCheckpoint {
                     let confirmed = SyncCheckpoint(targetID: plan.target.id, epochID: plan.target.epochID, canonicalAnchor: plan.snapshot.selectedOID!, remoteHead: plan.rewrite.head, localHeadAtSync: plan.snapshot.selectedOID!, tree: commit.tree, updated: Date(), operation: "recovered-push")
                     do { try await self.store.confirmPublication(plan, checkpoint: confirmed) }
-                    catch { return try await self.updateTask(taskID, state: .unknown, detail: "远端为计划 OID，但目标配置或基线无法安全更新：\(error.localizedDescription)") }
-                    return try await self.updateTask(taskID, state: .succeeded, detail: "重启/取消后已核验远端为计划 OID，同步基线已恢复")
+                    catch { return try await self.updateTask(taskID, state: .unknown, detail: "远端为计划提交，但目标配置或同步记录无法安全更新：\(error.localizedDescription)") }
+                    return try await self.updateTask(taskID, state: .succeeded, detail: "重启/取消后已核验远端为计划提交，同步记录已恢复")
                 }
-                return try await self.updateTask(taskID, state: .unknown, detail: "远端包含此结果，但其他任务已推进基线；保留较新 checkpoint，请拉回分析")
+                return try await self.updateTask(taskID, state: .unknown, detail: "远端包含此结果，但其他任务已更新同步记录；保留较新记录，请拉回检查")
             }
             if observed == plan.expectedRemote { return try await self.updateTask(taskID, state: .failed, detail: "核验远端仍为计划旧值，可以重新生成发布计划") }
             return try await self.updateTask(taskID, state: .unknown, detail: "远端已变为其他 OID：\(observed ?? "不存在")，请拉回分析")

@@ -39,7 +39,10 @@ struct HandoffSettingsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: "交接设置", systemImage: "slider.horizontal.3", tone: .override, scopePill: "\(scopeName) → \(peerName)") {
-                StatusCapsule(Pill("紫色为单独设置", .override))
+                HStack(spacing: 5) {
+                    Circle().fill(Color.purple).frame(width: 7, height: 7)
+                    Text("紫色表示单独设置").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 14) {
@@ -216,8 +219,8 @@ struct HandoffSettingsSheet: View {
                                 ForEach(row.sourceRemoteURLs, id: \.self) { url in Button(Redactor.clean(url)) { form.rows[index].draft.url = url } }
                             }
                         }
-                        Button("选择本机 bare 仓库…") {
-                            if let url = AppActions.chooseFolders(title: "选择本机 bare 仓库", multiple: false).first { form.rows[index].draft.url = url.path }
+                        Button("选择本机裸仓库…") {
+                            if let url = AppActions.chooseFolders(title: "选择本机裸仓库", multiple: false).first { form.rows[index].draft.url = url.path }
                         }
                     } label: { Image(systemName: "chevron.down") }
                     .menuStyle(.borderlessButton).fixedSize()
@@ -240,11 +243,11 @@ struct HandoffSettingsSheet: View {
                         .background(row.draft.restore == nil ? Color.primary.opacity(0.055) : Color.purple.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("点击打开此仓库的高级设置调整取回身份")
+                .help("点击打开仓库配置调整取回身份")
                 .frame(width: 108, alignment: .leading)
                 connection(row, url: effectiveURL, ssh: effectiveSSH, isOverridden: row.draft.ssh != nil)
                     .frame(width: 146, alignment: .leading)
-                Button("高级…") { advanced = AdvancedTarget(id: row.id) }
+                Button("配置…") { advanced = AdvancedTarget(id: row.id) }
                     .controlSize(.small)
                     .frame(width: 58)
                     .accessibilityIdentifier("handoff-advanced-\(name)")

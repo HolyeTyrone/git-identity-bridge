@@ -135,7 +135,7 @@ final class RemoteBranchSyncTests: XCTestCase, @unchecked Sendable {
             _ = try await f.engine.analyzeRemoteBranch(donorTargetID: mainTarget.id, remoteRef: "refs/heads/unrelated-history")
             XCTFail("无关孤儿历史必须拒绝自动接入")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("基线") || error.localizedDescription.contains("parent"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("同步记录") || error.localizedDescription.contains("parent"), error.localizedDescription)
         }
         let afterOrphanAttempt = try await f.sourceFingerprint()
         XCTAssertEqual(afterOrphanAttempt, before)

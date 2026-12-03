@@ -31,7 +31,7 @@ public final class ReceiveFlow: Identifiable {
     }
 
     private var engine: BridgeEngine { library.engine }
-    public var peerName: String { library.peers.first { $0.id == peerID }?.name ?? "B" }
+    public var peerName: String { library.peers.first { $0.id == peerID }?.name ?? "另一台电脑" }
 
     public func start() async {
         phase = .checking; results = []; skippedItems = []
@@ -69,7 +69,7 @@ public final class ReceiveFlow: Identifiable {
 
     public func chooseBaseline(_ baseline: ReceiveBaseline, for item: ReceiveItem) async {
         guard let batch else { return }
-        _ = await tasks.perform("按所选基线重新预览") {
+        _ = await tasks.perform("按所选起点分支重新预览") {
             self.baselines[item.branchKey] = baseline
             try await self.reanalyze(batchID: batch.id, repositoryID: item.repositoryID)
         }

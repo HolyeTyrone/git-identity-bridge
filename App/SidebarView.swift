@@ -166,6 +166,6 @@ struct RepositoryMenu: View {
         }
         Button("重新定位…") { app.relocate(repository) }
         Divider()
-        Button("移除管理记录…") { app.confirmRemoveRepository(repository) }
+        Button("从列表移除…") { app.confirmRemoveRepository(repository) }
     }
 }

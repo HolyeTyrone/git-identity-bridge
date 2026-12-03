@@ -18,7 +18,7 @@ public enum BridgeError: Error, LocalizedError, Sendable {
         case .invalid(let text), .stale(let text), .mapping(let text), .unsupported(let text), .persistence(let text): text
         case .git(let text, let code): "Git 退出 \(code)：\(Redactor.clean(text))"
         case .blocked(let issues): issues.map { "\($0.path)：\($0.reason)" }.joined(separator: "\n")
-        case .ambiguousReceiveBaseline: "远端新分支的同步记录有映射歧义，请先选择本机基线"
+        case .ambiguousReceiveBaseline: "远端新分支的同步记录有映射歧义，请先选择起点分支"
         case .cancelled: "任务已取消；远端写入仍需核验"
         case .timeout: "进程超时；远端写入仍需核验"
         }
@@ -320,7 +320,7 @@ public enum TaskState: String, Codable, Sendable {
         case .failed: "失败"
         case .cancelled: "已取消"
         case .unknown: "结果待核验"
-        case .needsRecovery: "检查恢复记录"
+        case .needsRecovery: "需恢复检查"
         }
     }
 }

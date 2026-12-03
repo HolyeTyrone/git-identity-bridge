@@ -89,10 +89,10 @@ extension AppState {
     }
 
     func confirmRemoveRepository(_ repository: RepositoryRecord) {
-        guard AppActions.confirm("移除「\(repository.name)」的管理记录？", message: "仓库文件夹和远端都不会改动。",
+        guard AppActions.confirm("从列表移除「\(repository.name)」？", message: "本地文件夹和远端仓库都不会改动。",
                                  button: "移除", identifier: "confirm-remove-repository") else { return }
         Task {
-            await tasks.perform("移除管理记录") { try await self.library.removeRepository(repository.id) }
+            await tasks.perform("从列表移除") { try await self.library.removeRepository(repository.id) }
             validateSelection()
         }
     }

@@ -84,7 +84,7 @@ extension BridgeEngine {
             let targets = try await self.store.targets(repositoryID: id)
             for target in targets {
                 if let checkpoint = try await self.store.checkpoint(target.id) {
-                    guard let head = try await git.oid(target.sourceRef), try await git.isAncestor(checkpoint.localHeadAtSync, head) else { throw BridgeError.mapping("新位置不能证明包含此仓库保存的 canonical 基线，拒绝迁移管理记录") }
+                    guard let head = try await git.oid(target.sourceRef), try await git.isAncestor(checkpoint.localHeadAtSync, head) else { throw BridgeError.mapping("新位置不能证明包含此仓库保存的已同步提交记录，拒绝重新定位") }
                 }
             }
             var record = old; record.path = located.path; record.gitDirectory = located.gitDirectory; record.commonDirectory = located.commonDirectory; record.bookmark = bookmark

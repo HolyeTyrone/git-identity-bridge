@@ -53,7 +53,7 @@ struct HandoffAdvancedPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: "高级设置", systemImage: "slider.horizontal.3", tone: .override, scopePill: row?.repository.name)
+            SheetHeader(title: "仓库配置", systemImage: "slider.horizontal.3", tone: .override, scopePill: row?.repository.name)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -61,7 +61,7 @@ struct HandoffAdvancedPanel: View {
                     restoreRules
                     Card {
                         Text("协作者署名").font(.headline)
-                        TransformEditor(title: "推送时", draft: $exportCoAuthors, identifier: "export-coauthor", isCoAuthor: true)
+                        TransformEditor(title: "交出时", draft: $exportCoAuthors, identifier: "export-coauthor", isCoAuthor: true)
                         TransformEditor(title: "取回时", draft: $importCoAuthors, identifier: "import-coauthor", isImport: true, isCoAuthor: true)
                     }
                     branches
@@ -178,7 +178,7 @@ struct HandoffAdvancedPanel: View {
     private var exportRules: some View {
         Card {
             HStack {
-                Text("推送时的作者").font(.headline)
+                Text("交出时的作者").font(.headline)
                 if exportFollows, let name = defaults?.author.name, !name.isEmpty {
                     StatusCapsule(Pill(name, .neutral))
                 }
@@ -186,9 +186,9 @@ struct HandoffAdvancedPanel: View {
                 Toggle("跟随默认", isOn: $exportFollows).accessibilityIdentifier("advanced-export-follow")
             }
             if !exportFollows {
-                TransformEditor(title: "Author", draft: $author, identifier: "export-author")
+                TransformEditor(title: "作者", draft: $author, identifier: "export-author")
                 Toggle("提交者同规则", isOn: $committerSameRule)
-                if !committerSameRule { TransformEditor(title: "Committer", draft: $committer, identifier: "export-committer") }
+                if !committerSameRule { TransformEditor(title: "提交者", draft: $committer, identifier: "export-committer") }
                 Button(scanning ? "扫描中…" : "扫描完整历史") { scan() }
                     .disabled(scanning)
                     .help("映射表默认列出最近 1000 个提交中的身份")
@@ -219,10 +219,10 @@ struct HandoffAdvancedPanel: View {
                 identifier: "advanced-restore"
             )
             if isExplicit {
-                TransformEditor(title: "取回 Author", draft: $importAuthor, identifier: "import-author", isImport: true)
+                TransformEditor(title: "取回作者", draft: $importAuthor, identifier: "import-author", isImport: true)
                 Toggle("提交者同规则", isOn: $importCommitterSame)
                 if !importCommitterSame {
-                    TransformEditor(title: "取回 Committer", draft: $importCommitter, identifier: "import-committer", isImport: true)
+                    TransformEditor(title: "取回提交者", draft: $importCommitter, identifier: "import-committer", isImport: true)
                 }
             }
         }

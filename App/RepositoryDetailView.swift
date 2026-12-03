@@ -135,10 +135,10 @@ struct RepositoryDetailView: View {
                 }
                 DisclosureGroup("技术详情", isExpanded: $showTechnical) {
                     detailGrid([
-                        ("gitDirectory", repository.gitDirectory, true),
-                        ("commonDirectory", repository.commonDirectory, true),
-                        ("index digest", inspection.snapshot.indexDigest, true),
-                        ("config digest", inspection.snapshot.configDigest, true),
+                        ("Git 目录", repository.gitDirectory, true),
+                        ("公共 Git 目录", repository.commonDirectory, true),
+                        ("暂存区摘要", inspection.snapshot.indexDigest, true),
+                        ("配置摘要", inspection.snapshot.configDigest, true),
                     ])
                     .font(.caption)
                     .padding(.top, 4)
@@ -182,8 +182,8 @@ struct RepositoryDetailView: View {
                     .accessibilityIdentifier("detail-local-identity-edit")
             }
             detailGrid([
-                ("生效 Author", inspection?.author?.display ?? "未设置", false),
-                ("生效 Committer", inspection?.committer?.display ?? "未设置", false),
+                ("当前作者", inspection?.author?.display ?? "未设置", false),
+                ("当前提交者", inspection?.committer?.display ?? "未设置", false),
                 ("本机默认身份", localIdentityText, false),
             ])
             if let sources = inspection?.identitySources, !sources.isEmpty {
@@ -308,7 +308,7 @@ struct RepositoryDetailView: View {
                     HStack(spacing: 10) {
                         HStack(spacing: 6) {
                             Text(entry.identity.display).font(.callout).lineLimit(1)
-                            StatusCapsule(Pill(entry.role, entry.role == "Co-Author" ? .warning : .neutral))
+                            StatusCapsule(Pill(roleLabel(entry.role), entry.role == "Co-Author" ? .warning : .neutral))
                         }
                         Spacer(minLength: 8)
                         ZStack(alignment: .leading) {
@@ -328,9 +328,18 @@ struct RepositoryDetailView: View {
         }
     }
 
+    private func roleLabel(_ role: String) -> String {
+        switch role {
+        case "Author": "作者"
+        case "Committer": "提交者"
+        case "Co-Author": "协作者"
+        default: role
+        }
+    }
+
     private var groupsCard: some View {
         Card {
-            Text("未归类的发布目标").font(.headline)
+            Text("未关联的旧版同步配置").font(.headline)
             ForEach(groups) { group in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -339,9 +348,9 @@ struct RepositoryDetailView: View {
                     }
                     StatusCapsule(Pill("\(group.branchCount) 个分支", .neutral))
                     Spacer()
-                    Menu("归类到电脑…") {
+                    Menu("关联到电脑…") {
                         ForEach(app.library.peers) { peer in
-                            Button(peer.name) { Task { await app.tasks.perform("归类发布目标") { try await app.library.bind(groupID: group.groupID, to: peer.id) } } }
+                            Button(peer.name) { Task { await app.tasks.perform("关联同步配置") { try await app.library.bind(groupID: group.groupID, to: peer.id) } } }
                         }
                         Divider()
                         Button("用这一组新建电脑") { Task { await app.tasks.perform("新建电脑") { _ = try await app.library.createPeer(from: group) } } }
@@ -370,7 +379,7 @@ struct RepositoryDetailView: View {
             }
             Button("重新定位…") { app.relocate(repository) }
             Divider()
-            Button("移除管理记录…") { app.confirmRemoveRepository(repository) }
+            Button("从列表移除…") { app.confirmRemoveRepository(repository) }
         } label: {
             Label("更多", systemImage: "ellipsis.circle")
         }

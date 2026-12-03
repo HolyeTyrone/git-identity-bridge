@@ -20,7 +20,7 @@ struct TransportAuthPicker: View {
     var body: some View {
         switch transport {
         case .local?:
-            StatusCapsule(Pill("本机 bare · 免认证", .neutral))
+            StatusCapsule(Pill("本机仓库 · 免认证", .neutral))
         case .https(let raw)?:
             HTTPSCredentialPicker(
                 profile: $profile,
@@ -82,8 +82,8 @@ struct HTTPSCredentialPicker: View {
                     }
                 }
                 if credentialURL == nil {
-                    Text("请在具体仓库的「高级设置 › 认证」管理钥匙串凭证。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    StatusCapsule(Pill("在具体仓库配置中管理钥匙串", .neutral), icon: "key")
+                        .help("打开具体仓库的配置页即可为该仓库存取 macOS 钥匙串凭证")
                 }
             }
         }
@@ -233,9 +233,9 @@ struct SSHKeyPicker: View {
             .accessibilityIdentifier("\(identifier)-mode")
 
             if profile.mode == .automatic {
-                Toggle("继承系统 Git SSH 覆盖项", isOn: $profile.useSystemSSH)
+                Toggle("沿用系统 Git SSH 配置", isOn: $profile.useSystemSSH)
                     .font(.caption)
-                    .help("允许在自动模式下继承全局 core.sshCommand、GIT_SSH 或 GIT_SSH_COMMAND")
+                    .help("允许在自动模式下沿用全局 core.sshCommand、GIT_SSH 或 GIT_SSH_COMMAND")
                     .accessibilityIdentifier("\(identifier)-use-system-ssh")
             } else {
                 HStack(spacing: 8) {
@@ -525,7 +525,7 @@ struct AddPeerSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                     GridRow { Text("名称"); TextField("例如：家里的 MacBook", text: $name).textFieldStyle(.roundedBorder).accessibilityIdentifier("peer-name") }
-                    GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "peer-author", presets: presets.saved) }
+                    GridRow { Text("交出时的作者"); IdentityFields(identity: $author, identifier: "peer-author", presets: presets.saved) }
                     GridRow { Text(""); Toggle("提交者同作者", isOn: $committerSame).accessibilityIdentifier("peer-committer-same") }
                     if !committerSame { GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "peer-committer", presets: presets.saved) } }
                     GridRow(alignment: .top) {
@@ -628,7 +628,7 @@ struct PeerPage: View {
                 Card { usageSection }
                 if !following.isEmpty {
                     Card(tone: .subtle) {
-                        Toggle("同时更新 \(following.count) 个范围中跟随默认的仓库", isOn: $applyFollowing)
+                        Toggle("同时更新 \(following.count) 个项目/仓库中跟随默认的设置", isOn: $applyFollowing)
                             .accessibilityIdentifier("peer-apply-following")
                         Text(followingNames).font(.caption).foregroundStyle(.secondary)
                     }
@@ -687,7 +687,7 @@ struct PeerPage: View {
         let allPresets = presets.merged(with: peer.wrappedValue.extraIdentities)
         return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
             GridRow { Text("名称"); TextField("名称", text: peer.name).textFieldStyle(.roundedBorder).accessibilityIdentifier("peer-name") }
-            GridRow { Text("默认作者"); IdentityFields(identity: peer.initial.author, identifier: "peer-author", presets: allPresets) }
+            GridRow { Text("交出默认作者"); IdentityFields(identity: peer.initial.author, identifier: "peer-author", presets: allPresets) }
             GridRow { Text(""); Toggle("提交者同作者", isOn: $committerSame).accessibilityIdentifier("peer-committer-same") }
             if !committerSame {
                 GridRow {
@@ -739,7 +739,7 @@ struct PeerPage: View {
     private var usageSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("使用这台电脑的项目").font(.headline)
-            if usages.isEmpty { Text("还没有").foregroundStyle(.secondary) }
+            if usages.isEmpty { Text("暂无关联项目").foregroundStyle(.secondary) }
             ForEach(usages, id: \.scope) { usage in
                 Button { open(usage.scope) } label: {
                     Text("\(scopeName(usage.scope)) · \(usage.repositoryIDs.count) 个仓库")

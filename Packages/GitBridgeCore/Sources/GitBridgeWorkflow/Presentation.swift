@@ -118,7 +118,7 @@ public enum Presentation {
         case .remoteAhead: Pill("需先取回", .warning)
         case .localHistoryChanged: Pill("历史不连续", .danger)
         case .remoteHistoryChanged: Pill("远端历史已变化", .danger)
-        case .baselineMissing: Pill("缺少同步基线", .danger)
+        case .baselineMissing: Pill("缺少同步记录", .danger)
         case .authentication: Pill("认证失败", .danger)
         case .other, nil: Pill("无法推送", .danger)
         }
@@ -131,7 +131,7 @@ public enum Presentation {
         case .reverseMapping: "按映射反向"
         case .preserve: "保留原样"
         case .identity(let identity): "指定：\(identity.name)"
-        case .explicit: "单独设置"
+        case .explicit: "自定义规则"
         }
     }
 
@@ -164,7 +164,7 @@ public enum Presentation {
         switch transport {
         case .ssh: return Pill("SSH", .incoming)
         case .https: return transport.isPlainHTTP ? Pill("HTTP", .warning) : Pill("HTTPS", .success)
-        case .local: return Pill("本机 bare", .neutral)
+        case .local: return Pill("本机裸仓库", .neutral)
         }
     }
 
@@ -173,7 +173,7 @@ public enum Presentation {
               let transport = try? TargetURL.parse(url.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "—" }
         switch transport {
         case .local:
-            return "本机 bare"
+            return "本机裸仓库"
         case .https:
             let proto = transport.isPlainHTTP ? "HTTP" : "HTTPS"
             if let user = ssh.cleanHTTPSUsername { return "\(proto) · \(user)" }
@@ -259,44 +259,44 @@ public enum Presentation {
             let matching = committers.first { $0.from == entry.from && $0.to == entry.to && $0.commitCount == entry.commitCount && !usedCommitters.contains($0.id) }
             if let matching { usedCommitters.insert(matching.id) }
             let prefix = matching != nil ? "作者 / 提交者" : "作者"
-            let fromShort = entry.from?.name ?? "（无）"
-            let toShort = entry.to?.name ?? "（无）"
-            let fromFull = entry.from?.display ?? "（无）"
-            let toFull = entry.to?.display ?? "（无）"
+            let fromShort = entry.from?.name ?? "无"
+            let toShort = entry.to?.name ?? "无"
+            let fromFull = entry.from?.display ?? "无"
+            let toFull = entry.to?.display ?? "无"
             lines.append(IdentityChangeLine(
                 id: "a-\(entry.id)",
                 text: "\(prefix)：\(fromShort) → \(toShort) · \(entry.commitCount) 个提交",
-                detail: "\(prefix)：\(fromFull) → \(toFull)（\(entry.commitCount) 个提交）"
+                detail: "\(prefix)：\(fromFull) → \(toFull) · \(entry.commitCount) 个提交"
             ))
         }
 
         for entry in committers where !usedCommitters.contains(entry.id) {
-            let fromShort = entry.from?.name ?? "（无）"
-            let toShort = entry.to?.name ?? "（无）"
-            let fromFull = entry.from?.display ?? "（无）"
-            let toFull = entry.to?.display ?? "（无）"
+            let fromShort = entry.from?.name ?? "无"
+            let toShort = entry.to?.name ?? "无"
+            let fromFull = entry.from?.display ?? "无"
+            let toFull = entry.to?.display ?? "无"
             lines.append(IdentityChangeLine(
                 id: "c-\(entry.id)",
                 text: "提交者：\(fromShort) → \(toShort) · \(entry.commitCount) 个提交",
-                detail: "提交者：\(fromFull) → \(toFull)（\(entry.commitCount) 个提交）"
+                detail: "提交者：\(fromFull) → \(toFull) · \(entry.commitCount) 个提交"
             ))
         }
 
         for entry in coAuthors {
-            let fromFull = entry.from?.display ?? "（未知协作者）"
-            let fromShort = entry.from?.name ?? "（未知协作者）"
+            let fromFull = entry.from?.display ?? "未知协作者"
+            let fromShort = entry.from?.name ?? "未知协作者"
             if let to = entry.to {
                 lines.append(IdentityChangeLine(
                     id: "co-\(entry.id)",
                     text: "协作者：\(fromShort) → \(to.name) · \(entry.commitCount) 个提交",
-                    detail: "Co-Author：\(fromFull) → \(to.display)（\(entry.commitCount) 个提交）",
+                    detail: "协作者：\(fromFull) → \(to.display) · \(entry.commitCount) 个提交",
                     tone: .neutral
                 ))
             } else {
                 lines.append(IdentityChangeLine(
                     id: "co-\(entry.id)",
                     text: "移除协作者：\(fromShort) · \(entry.commitCount) 个提交",
-                    detail: "移除 Co-Author：\(fromFull)（\(entry.commitCount) 个提交）",
+                    detail: "移除协作者：\(fromFull) · \(entry.commitCount) 个提交",
                     tone: .warning
                 ))
             }
@@ -311,19 +311,19 @@ public enum Presentation {
         let committerChanges = changed.filter { $0.role == .committer }
         let primary = authorChanges.isEmpty ? committerChanges : authorChanges
         let coAuthorLines = changed.filter { $0.role == .coAuthor }.map { entry in
-            let fromFull = entry.from?.display ?? "（未知协作者）"
-            let fromShort = entry.from?.name ?? "（未知协作者）"
+            let fromFull = entry.from?.display ?? "未知协作者"
+            let fromShort = entry.from?.name ?? "未知协作者"
             if let to = entry.to {
                 return IdentityChangeLine(
                     id: "rco-\(entry.id)",
                     text: "协作者：\(fromShort) → \(to.name) · \(entry.commitCount) 个提交",
-                    detail: "Co-Author：\(fromFull) → \(to.display)（\(entry.commitCount) 个提交）"
+                    detail: "协作者：\(fromFull) → \(to.display) · \(entry.commitCount) 个提交"
                 )
             } else {
                 return IdentityChangeLine(
                     id: "rco-\(entry.id)",
                     text: "移除协作者：\(fromShort) · \(entry.commitCount) 个提交",
-                    detail: "移除 Co-Author：\(fromFull)（\(entry.commitCount) 个提交）",
+                    detail: "移除协作者：\(fromFull) · \(entry.commitCount) 个提交",
                     tone: .warning
                 )
             }
@@ -333,7 +333,7 @@ public enum Presentation {
         }
         let short = primary.count == 1 ? "\(from.name) → \(to.name)" : "\(from.name) → \(to.name) 等 \(primary.count) 组"
         let full = (authorChanges + committerChanges).map {
-            "\($0.role == .author ? "作者" : "提交者")：\($0.from?.display ?? "—") → \($0.to?.display ?? "—")（\($0.commitCount) 个提交）"
+            "\($0.role == .author ? "作者" : "提交者")：\($0.from?.display ?? "—") → \($0.to?.display ?? "—") · \($0.commitCount) 个提交"
         }.joined(separator: "\n")
         return (short, full, coAuthorLines)
     }
@@ -343,37 +343,37 @@ public enum Presentation {
     public static func receiveFailure(_ raw: String, peerName: String) -> (cause: String, advice: String) {
         func has(_ parts: String...) -> Bool { parts.contains { raw.localizedCaseInsensitiveContains($0) } }
         if has("历史被改写", "force push") {
-            return ("\(peerName) 上这个分支的历史被改写过（force push / rebase）",
-                    "在 \(peerName) 上恢复原来的历史后重新检查；如果以本机为准，可以在仓库详情里用「覆盖 \(peerName) 上的历史」重新交出。")
+            return ("\(peerName) 上这个分支的历史被改写过",
+                    "在 \(peerName) 上恢复原历史后重新检查；如以本机为准，可在仓库详情中「覆盖 \(peerName) 上的历史」重新交出。")
         }
         if has("不连续", "reset / rebase", "reset/rebase") {
-            return ("本机这个分支做过 reset / rebase，和上次交接的历史接不上",
-                    "如果是有意修改，在仓库详情里用「覆盖 \(peerName) 上的历史」重新交出；否则先把本机分支恢复到包含上次交接的提交。")
+            return ("本机这个分支做过历史改写，与上次交接记录接不上",
+                    "如有意修改，可在仓库详情中「覆盖 \(peerName) 上的历史」重新交出；否则先恢复到包含上次交接的提交。")
         }
-        if has("请先选择本机基线") {
-            return ("这条远端分支可以接到多个已确认的本机基线",
-                    "选择要接回的本机分支。确认重新生成的预览后，再合入本机。")
+        if has("请先选择起点分支", "请先选择本机基线") {
+            return ("无法自动确定这条远端分支基于哪个本地分支",
+                    "请先选择对应的起点分支，确认新生成的预览后再合入本机。")
         }
         if has("映射歧义", "同步记录不一致") {
             return ("这个分支和本机其他分支对同一个提交的同步记录对不上",
-                    "其他分支可以照常合入。点「重新检查」再试；仍然出现时，在仓库详情查看各分支状态，必要时重新交出相关分支。")
+                    "其他分支可照常合入。点击「重新检查」再试，或前往仓库详情查看分支状态。")
         }
         if has("还没有交接成功", "尚无已同步的基准分支") {
-            return ("这个仓库还没有交接成功过的分支", "先「交给 \(peerName)」完成一次推送，再取回 \(peerName) 上的新分支。")
+            return ("这个仓库还没有交接成功过的分支", "先「交给 \(peerName)」完成一次交出，再取回新分支。")
         }
-        if has("未知 parent", "没有共同映射基线") {
-            return ("\(peerName) 上这个分支包含本机不认识的提交",
-                    "它不是从已交接的分支拉出来的。请在 \(peerName) 上基于已交接的分支重新创建，再取回。")
+        if has("未知 parent", "没有共同同步记录", "没有共同映射基线") {
+            return ("\(peerName) 上这个分支包含本机未同步过的历史",
+                    "它不是从已交接分支切出的。请在 \(peerName) 上基于已交接分支重新创建后再取回。")
         }
         if has("已不存在", "被删除") {
-            return ("\(peerName) 上这个分支已经不存在", "点「重新检查」刷新；如果确实删除了，可以停止交接这个分支。")
+            return ("\(peerName) 上这个分支已不存在", "点击「重新检查」刷新；如确认删除，可停止交接此分支。")
         }
         if has("ssh", "connect", "Permission denied", "Could not read from remote", "认证", "timed out", "超时") {
-            return ("连接 \(peerName) 的远端失败", "检查网络和 SSH key（交接设置 › 检查连接），然后点「重新检查」。")
+            return ("连接 \(peerName) 远端失败", "请前往「交接设置 › 检查连接」核对网络与认证方式，再点击「重新检查」。")
         }
         if has("变化", "已失效", "stale") {
-            return ("检查期间仓库或远端有变化", "点「重新检查」再试一次。")
+            return ("检查期间仓库或远端发生了变化", "点击「重新检查」重新获取最新状态。")
         }
-        return ("检查这个分支时出错", "可以先合入其他分支；展开「技术细节」查看原因，或点「重新检查」再试。")
+        return ("检查这个分支时出错", "可先合入其他分支，展开「技术细节」查看原因，或点击「重新检查」。")
     }
 }

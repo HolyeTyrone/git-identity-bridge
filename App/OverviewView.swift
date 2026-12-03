@@ -111,7 +111,7 @@ struct OverviewView: View {
 
     private func checkLabel(at now: Date) -> String {
         if isCheckingCurrent { return "检查中…" }
-        return status?.checkedAt.checkedText(relativeTo: now) ?? "检查"
+        return status?.checkedAt.checkedText(relativeTo: now) ?? "检查状态"
     }
 
     private var peerMenu: some View {
@@ -328,7 +328,7 @@ struct OverviewView: View {
         HStack(spacing: 10) {
             Text("最近交接").font(.callout.weight(.semibold))
             if recent.isEmpty {
-                Text("还没有").foregroundStyle(.secondary)
+                Text("暂无交接记录").foregroundStyle(.secondary)
             } else {
                 ForEach(recent) { item in
                     HStack(spacing: 5) {

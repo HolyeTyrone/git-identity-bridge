@@ -16,11 +16,11 @@ struct LegacySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: "归类旧的发布目标", systemImage: "tray.full", tone: .incoming)
+            SheetHeader(title: "关联旧版同步配置", systemImage: "tray.full", tone: .incoming)
             Divider()
             VStack(alignment: .leading, spacing: 12) {
                 if groups.isEmpty {
-                    Text("没有需要归类的发布目标").foregroundStyle(.secondary)
+                    Text("没有需要关联的旧版同步配置").foregroundStyle(.secondary)
                 } else {
                     ScrollView {
                         VStack(spacing: 8) { ForEach(groups) { row($0) } }
@@ -35,7 +35,7 @@ struct LegacySheet: View {
                 ShieldNote("只记录归属，不改动远端")
                 Spacer()
                 Button("稍后处理") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working).accessibilityIdentifier("legacy-later")
-                Button("归类") { save() }
+                Button("关联") { save() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(working || app.tasks.isBusy)
                     .accessibilityIdentifier("legacy-save")
@@ -63,11 +63,11 @@ struct LegacySheet: View {
                 Text("\(group.branchCount) 个分支 · \(synced)").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("归到", selection: Binding(get: { choices[group.groupID] ?? .later }, set: { choices[group.groupID] = $0 })) {
+            Picker("关联到", selection: Binding(get: { choices[group.groupID] ?? .later }, set: { choices[group.groupID] = $0 })) {
                 ForEach(app.library.peers) { Text($0.name).tag(Choice.peer($0.id)) }
                 if !app.library.peers.isEmpty { Divider() }
                 Text("用这一组新建电脑").tag(Choice.create)
-                Text("暂不归类").tag(Choice.later)
+                Text("暂不关联").tag(Choice.later)
             }
             .labelsHidden().fixedSize()
             .accessibilityIdentifier(identifier(group))
@@ -82,7 +82,7 @@ struct LegacySheet: View {
         working = true; error = nil
         let library = app.library
         Task {
-            let ok = await app.tasks.perform("归类旧的发布目标") {
+            let ok = await app.tasks.perform("关联旧版同步配置") {
                 for (group, choice) in chosen {
                     switch choice {
                     case .peer(let peerID): try await library.bind(groupID: group.groupID, to: peerID)

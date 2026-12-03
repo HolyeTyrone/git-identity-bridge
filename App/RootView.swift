@@ -15,7 +15,7 @@ struct RootView: View {
         .overlay(alignment: .bottomTrailing) { busyIndicator }
         .sheet(item: $app.sheet, onDismiss: { Task { await app.recheck() } }) { route in SheetHost(route: route) }
         .alert("操作未完成", isPresented: errorShown) {
-            Button("好") { app.tasks.clearError() }
+            Button("知道了") { app.tasks.clearError() }
         } message: {
             Text(app.tasks.lastError ?? "")
         }
@@ -51,7 +51,16 @@ struct RootView: View {
             case .tasks:
                 TaskCenterHost()
             case nil:
-                ContentUnavailableView("选择一个项目", systemImage: "square.3.layers.3d")
+                if app.library.projects.isEmpty && app.library.ungrouped().isEmpty {
+                    ContentUnavailableView {
+                        Label("还没有项目", systemImage: "square.3.layers.3d")
+                    } actions: {
+                        Button("新建项目") { app.sheet = .newProject }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ContentUnavailableView("选择一个项目", systemImage: "square.3.layers.3d")
+                }
             }
         }
     }

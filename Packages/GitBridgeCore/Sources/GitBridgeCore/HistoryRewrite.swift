@@ -198,7 +198,7 @@ public struct HistoryRewriteEngine: Sendable {
     func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient, sharedHeads: [String])], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient,
                                              preferFirst: Bool) async throws -> (mappings: [CommitMapping], kept: [Int], ambiguous: Set<Int>) {
         guard !sources.isEmpty, !localBranchHeads.isEmpty else {
-            throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步基线")
+            throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步记录")
         }
         for head in localBranchHeads { try ObjectID.validate(head) }
         let localIDs = Set(try await sourceGit.text(["rev-list", "--topo-order"] + Array(Set(localBranchHeads)).sorted() + ["--"]).split(separator: "\n").map(String.init))
@@ -303,7 +303,7 @@ public struct HistoryRewriteEngine: Sendable {
                     identityPreview.recordCoAuthors(from: commit, to: original)
                     summary.reused += 1; continue
                 }
-                guard !commit.parents.isEmpty else { throw BridgeError.mapping("远端分支存在独立根提交，没有可验证的本机历史基线") }
+                guard !commit.parents.isEmpty else { throw BridgeError.mapping("远端分支存在独立根提交，没有可验证的本机同步记录") }
                 let rewritten = try commit.rewrite(author: epoch.rules.importAuthor, committer: epoch.rules.importCommitter, parents: parents, coAuthors: epoch.rules.importCoAuthors)
                 let rewrittenObject = try CommitObject(data: rewritten.data)
                 identityPreview.record(.author, from: commit.author.identity, to: rewrittenObject.author.identity)

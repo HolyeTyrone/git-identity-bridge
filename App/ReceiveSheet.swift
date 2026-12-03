@@ -264,7 +264,7 @@ struct ReceiveItemCard: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 8) {
                             BranchChip(name: Presentation.branch(item.remoteRef))
-                            StatusCapsule(Pill(item.baselineChoices == nil ? "暂时不能取回" : "待选基线", .warning))
+                            StatusCapsule(Pill(item.baselineChoices == nil ? "暂时不能取回" : "需选起点分支", .warning))
                         }
                         Text(explained.cause).font(.callout.weight(.medium))
                         Text(explained.advice).font(.caption).foregroundStyle(.secondary)
@@ -275,7 +275,7 @@ struct ReceiveItemCard: View {
                     }
                     Spacer()
                     if let choices = item.baselineChoices {
-                        Menu("选择本机基线") {
+                        Menu("选择起点分支") {
                             ForEach(choices) { choice in
                                 let local = Presentation.branch(choice.sourceRef), remote = Presentation.branch(choice.remoteRef)
                                 let label = local == remote ? local : "\(local) → \(remote)"
@@ -297,7 +297,7 @@ struct ReceiveItemCard: View {
             } else if let plan {
                 header(plan)
                 if item.isNewBranch, let baseline = flow.chosenBaseline(for: item) {
-                    Label("本机基线 · \(Presentation.branch(baseline.sourceRef)) · \(plan.checkpoint.canonicalAnchor.prefix(8))",
+                    Label("起点分支 · \(Presentation.branch(baseline.sourceRef)) · \(plan.checkpoint.canonicalAnchor.prefix(8))",
                           systemImage: "arrow.triangle.branch")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -457,8 +457,9 @@ struct ReceiveItemCard: View {
                 Button("打开隔离副本") { AppActions.open(URL(fileURLWithPath: path)) }
                     .controlSize(.small)
                     .help("在隔离副本中解决冲突并执行 git add，原仓库不受影响")
-                Button("我已解决") { Task { await flow.markResolved(item) } }
+                Button("核对解决结果") { Task { await flow.markResolved(item) } }
                     .controlSize(.small)
+                    .help("在隔离副本中解决冲突并执行 git add 后点击核对")
                     .accessibilityIdentifier("receive-resolved-\(name)")
                 Button("本次跳过") { flow.skipItem(item) }
                     .controlSize(.small)
@@ -506,10 +507,10 @@ struct RestorePanel: View {
                             identifier: "receive-restore-mode"
                         )
                         if isExplicit {
-                            TransformEditor(title: "取回 Author", draft: $importAuthor, identifier: "receive-import-author", isImport: true)
+                            TransformEditor(title: "取回作者", draft: $importAuthor, identifier: "receive-import-author", isImport: true)
                             Toggle("提交者同规则", isOn: $importCommitterSame)
                             if !importCommitterSame {
-                                TransformEditor(title: "取回 Committer", draft: $importCommitter, identifier: "receive-import-committer", isImport: true)
+                                TransformEditor(title: "取回提交者", draft: $importCommitter, identifier: "receive-import-committer", isImport: true)
                             }
                         }
                     }

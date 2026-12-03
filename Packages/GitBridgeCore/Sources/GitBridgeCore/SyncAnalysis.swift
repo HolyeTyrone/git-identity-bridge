@@ -255,10 +255,10 @@ extension BridgeEngine {
         let snapshots = try await inspector.preflight(repositories, progress: progress)
         guard let snapshot = snapshots.first(where: { $0.repositoryID == target.repositoryID && $0.selectedRef == target.sourceRef }), let localHead = snapshot.selectedOID else { throw BridgeError.invalid("选中源 ref 缺少 HEAD") }
         var repository = try await store.repository(target.repositoryID); repository.sourceRef = target.sourceRef
-        guard let checkpoint = try await store.checkpoint(target.id) else { throw BridgeError.mapping("没有此目标的同步基线；请先执行经核验的首次发布或从备份恢复 map") }
+        guard let checkpoint = try await store.checkpoint(target.id) else { throw BridgeError.mapping("没有此目标的同步记录；请先完成一次经核验的首次交出或从备份恢复映射") }
         let baseline = try await store.epoch(checkpoint.epochID)
         guard baseline.targetID == target.id, baseline.repositoryID == target.repositoryID,
-              try TargetURL.normalized(baseline.url) == TargetURL.normalized(target.url), baseline.sourceRef == target.sourceRef, baseline.targetRef == target.targetRef else { throw BridgeError.stale("目标 URL / ref 已改变，不能沿用旧基线；请生成新 epoch 发布/迁移计划") }
+              try TargetURL.normalized(baseline.url) == TargetURL.normalized(target.url), baseline.sourceRef == target.sourceRef, baseline.targetRef == target.targetRef else { throw BridgeError.stale("目标地址或分支已改变，不能沿用旧的同步记录；请重新生成交出计划") }
         let author = repository.localAuthor
         let committer = repository.localCommitter
         guard let author, let committer else { throw BridgeError.invalid("请为此源仓库保存独立的本机 Author / Committer 默认身份") }
@@ -266,7 +266,7 @@ extension BridgeEngine {
         let id = UUID(), log = TaskLog(root: root, taskID: id, sink: progress)
         try await store.saveTask(BridgeTask(id: id, repositoryID: repository.id, targetID: target.id, kind: "sync", state: .running, detail: "拉回到隔离对象库并检查连续性"))
         do {
-            log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "复制选中分支的对象并核对本机同步基线"))
+            log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "复制选中分支的对象并核对本机同步记录"))
             let source = try await snapshotSource(repository, expected: snapshot)
             try await validateCanonicalContinuity(checkpoint, localHead: localHead, source: source)
             log.emit(ProgressEvent(taskID: id, stage: "准备认证", message: "读取此目标的 SSH / credential profile"))
@@ -290,7 +290,7 @@ extension BridgeEngine {
                 guard let fetched = try await fetchRemoteHead(target, git: publish, ref: "refs/bridge/observed") else { throw BridgeError.stale("已同步远端分支被删除；停止自动合并") }
                 remote = fetched; fromStatus = false
             }
-            guard try await publish.isAncestor(checkpoint.remoteHead, remote) else { throw BridgeError.stale("远端发生 force push / rebase；不是保存基线的后代") }
+            guard try await publish.isAncestor(checkpoint.remoteHead, remote) else { throw BridgeError.stale("远端发生 force push / rebase；不是已保存同步记录的后代") }
             _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", publishPath.path, "+refs/bridge/observed:refs/bridge/remote/\(target.id.uuidString)/\(baseline.id.uuidString)"])
             let epoch = try await importEpoch(target: target, baseline: baseline)
             if epoch.id != baseline.id {
@@ -446,7 +446,7 @@ extension BridgeEngine {
         let scratch = "refs/bridge/analysis/\(id.uuidString)"
         do {
             for reason in skipped { log.emit(ProgressEvent(taskID: id, stage: "跳过基准分支", message: reason)) }
-            log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "只复制基准分支与目标分支的历史，并核对已确认映射基线"))
+            log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "只复制基准分支与目标分支的历史，并核对已确认的同步记录"))
             let format = try await rawRepoGit.text(["rev-parse", "--show-object-format"])
             try await ensureBare(sourcePath, format: format)
             var copiedRefs = Set(present.map(\.target.sourceRef))
@@ -512,10 +512,10 @@ extension BridgeEngine {
                 choices.append(entry.choice)
             }
             if let baseline, choices.first != baseline {
-                throw BridgeError.stale("所选本机基线已变化或不再属于该远端分支的已确认历史，请重新检查并选择基线")
+                throw BridgeError.stale("所选起点分支已变化或不再属于该远端分支的已确认历史，请重新检查并选择起点分支")
             }
             guard let referenceBaseline = sources.first?.baseline else {
-                throw BridgeError.mapping("远端分支与本机已发布历史没有共同映射基线，停止自动接入")
+                throw BridgeError.mapping("远端分支与本机已交出历史没有共同同步记录，停止自动接入")
             }
             let compatible = sources.indices.filter { sources[$0].baseline.rules.hasSameExportIdentity(as: referenceBaseline.rules) }
             if compatible.count != sources.count {
@@ -543,7 +543,7 @@ extension BridgeEngine {
             if let baseline {
                 let kept = Set(collected.kept)
                 for (index, choice) in choices.enumerated() where !kept.contains(index) {
-                    let reason = "\(choice.sourceRef)：同步记录冲突，本次按所选本机基线 \(baseline.sourceRef) 恢复"
+                    let reason = "\(choice.sourceRef)：同步记录冲突，本次按所选起点分支 \(baseline.sourceRef) 恢复"
                     log.emit(ProgressEvent(taskID: id, stage: "跳过基准分支", message: reason))
                 }
             }
@@ -586,7 +586,7 @@ extension BridgeEngine {
                 }
             }
             guard let forkRemoteOID = bestForkRemoteOID, let forkMapping = reverseMap[forkRemoteOID] else {
-                throw BridgeError.mapping("远端分支与本机已发布历史没有共同映射基线，停止自动接入")
+                throw BridgeError.mapping("远端分支与本机已交出历史没有共同同步记录，停止自动接入")
             }
 
             var targetSourceSnapshot = baseRepoSnapshot
@@ -779,12 +779,12 @@ extension BridgeEngine {
 
     func validateSyncPlanConfiguration(_ plan: SyncPlan) async throws {
         guard try await store.target(plan.target.id) == plan.target else {
-            throw BridgeError.stale("目标/规则或基线已改变，请重新预演")
+            throw BridgeError.stale("目标配置或同步记录已改变，请重新预演")
         }
         let storedCheckpoint = try await store.checkpoint(plan.target.id)
         if storedCheckpoint != plan.checkpoint {
             guard storedCheckpoint == nil && plan.checkpoint.operation == "branch-fork-anchor" else {
-                throw BridgeError.stale("目标/规则或基线已改变，请重新预演")
+                throw BridgeError.stale("目标配置或同步记录已改变，请重新预演")
             }
         }
         let epoch = try await store.epoch(plan.epochID)

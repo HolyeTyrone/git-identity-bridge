@@ -16,7 +16,7 @@ struct TransformEditor: View {
                 Picker("模式", selection: $draft.mode) {
                     Text("统一身份").tag("unify")
                     Text("保留").tag("preserve")
-                    Text("指定映射").tag("mapping")
+                    Text("逐个映射").tag("mapping")
                     if isCoAuthor { Text("移除协作者").tag("remove") }
                 }
                 .pickerStyle(.segmented)
@@ -68,10 +68,10 @@ struct TransformEditor: View {
                 }
                 .font(.caption)
             } else if isCoAuthor && draft.mode == "remove" {
-                Label("移除全部 Co-Author 署名", systemImage: "person.crop.circle.badge.minus")
+                Label("移除全部协作者署名", systemImage: "person.crop.circle.badge.minus")
                     .font(.caption)
                     .foregroundStyle(.orange)
-                    .help("Author 与 Committer 使用各自规则，推送预览时会列出被移除的协作者署名")
+                    .help("作者与提交者使用各自规则，交出预览时会列出被移除的协作者署名")
             }
         }
     }

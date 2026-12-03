@@ -257,7 +257,7 @@ extension BridgeEngine {
             let localRef = localBranchNames[key] ?? pending?.sourceRef ?? remoteRef
             guard let donorID = donor?.id else {
                 items.append(ReceiveItem(id: UUID(), repositoryID: repository.id, targetID: pending?.id, remoteRef: remoteRef, localRef: localRef, isNewBranch: true,
-                                         planID: nil, failure: "这个仓库还没有交接成功过的分支，不能取回 B 上的新分支"))
+                                         planID: nil, failure: "这个仓库还没有交接成功过的分支，不能取回 \(peer.name) 上的新分支"))
                 continue
             }
             items.append(try await analyzedItem(repository: repository, targetID: pending?.id, remoteRef: remoteRef, localRef: localRef, isNew: true) {

@@ -541,10 +541,10 @@ struct StorageSettings: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let overview {
                         HStack(spacing: 10) {
-                            StorageMetric(title: "应用状态总计", bytes: overview.totalBytes, systemImage: "internaldrive", tone: .incoming)
-                            StorageMetric(title: "隔离 Git 历史", bytes: overview.objectBytes, systemImage: "archivebox", tone: .neutral)
+                            StorageMetric(title: "总占用", bytes: overview.totalBytes, systemImage: "internaldrive", tone: .incoming)
+                            StorageMetric(title: "本地历史缓存", bytes: overview.objectBytes, systemImage: "archivebox", tone: .neutral)
                             StorageMetric(title: "恢复备份", bytes: overview.recoveryBytes, systemImage: "clock.arrow.circlepath", tone: .override)
-                            StorageMetric(title: "可安全清理", bytes: overview.reclaimableBytes, systemImage: "sparkles", tone: .warning)
+                            StorageMetric(title: "可清理", bytes: overview.reclaimableBytes, systemImage: "sparkles", tone: .warning)
                         }
                         usage(overview)
                         retentionSettings
@@ -604,7 +604,7 @@ struct StorageSettings: View {
                                 Text(storageSize(repository.totalBytes)).font(.callout.weight(.medium)).monospacedDigit()
                             }
                             HStack(spacing: 8) {
-                                StatusCapsule(Pill("隔离历史 · \(storageSize(repository.sourceBytes))", .neutral))
+                                StatusCapsule(Pill("历史缓存 · \(storageSize(repository.sourceBytes))", .neutral))
                                 StatusCapsule(Pill("恢复备份 · \(storageSize(repository.recoveryBytes))", .neutral))
                             }
                             ForEach(repository.targets) { target in
@@ -621,14 +621,14 @@ struct StorageSettings: View {
                         .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     HStack(spacing: 8) {
-                        StatusCapsule(Pill("隔离合并副本 · \(storageSize(overview.stagingBytes))", .neutral))
+                        StatusCapsule(Pill("临时合并缓存 · \(storageSize(overview.stagingBytes))", .neutral))
                         StatusCapsule(Pill("日志 · \(storageSize(overview.logBytes))", .neutral))
                     }
                 }
                 .padding(.top, 8)
             } label: {
                 HStack(spacing: 8) {
-                    Text("各仓库与发布目标占用").font(.headline)
+                    Text("各仓库空间占用").font(.headline)
                     StatusCapsule(Pill("\(overview.repositories.count) 个仓库", .neutral))
                 }
             }
@@ -654,10 +654,10 @@ struct StorageSettings: View {
                 .disabled(busy || !policyChanged)
                 .accessibilityIdentifier("save-storage-policy")
             }
-            Stepper("每个仓库分支保留最近 \(keepCount) 份成功合入的备份", value: $keepCount, in: 1...100)
+            Stepper("每个分支保留最近 \(keepCount) 份备份", value: $keepCount, in: 1...100)
                 .accessibilityIdentifier("retained-backup-count")
-            Toggle("启用自动清理已完成副本及超过保留数量的成功合入备份", isOn: $automatic)
-                .help("手动固定、失败、待核验和未完成合入的恢复信息始终保留")
+            Toggle("自动清理超额备份与临时缓存", isOn: $automatic)
+                .help("永久保留、失败、待核验和未完成合入的恢复信息始终保留")
                 .accessibilityIdentifier("automatic-storage-cleanup")
         }
         .disabled(busy)
@@ -694,9 +694,9 @@ struct StorageSettings: View {
                                 Text(storageSize(backup.bytes))
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
-                                Toggle("固定", isOn: Binding(get: { backup.pinned }, set: { value in
+                                Toggle("永久保留", isOn: Binding(get: { backup.pinned }, set: { value in
                                     let id = backup.id
-                                    run("更新备份固定状态") {
+                                    run("更新备份保留状态") {
                                         try await engine.setRecoveryPinned(id, pinned: value)
                                         cleanupPlan = nil
                                         try await reload()
@@ -730,15 +730,15 @@ struct StorageSettings: View {
                 }
             }
             HStack(spacing: 8) {
-                Button("预览可清理内容") {
+                Button("检查可清理文件") {
                     run("检查清理范围") {
                         let plan = try await engine.prepareStorageCleanup()
                         cleanupPlan = plan; selectedItems = Set(plan.items.map(\.id)); compactPlan = nil
                     }
                 }
                 .accessibilityIdentifier("prepare-storage-cleanup")
-                Button("检查对象库压缩") {
-                    run("核对精确映射与对象") { compactPlan = try await engine.prepareStorageCompaction(); cleanupPlan = nil }
+                Button("压缩历史缓存") {
+                    run("核对历史缓存") { compactPlan = try await engine.prepareStorageCompaction(); cleanupPlan = nil }
                 }
                 .accessibilityIdentifier("prepare-storage-compaction")
             }
@@ -748,12 +748,12 @@ struct StorageSettings: View {
             if let plan = compactPlan {
                 Card(tone: .subtle, padding: 11) {
                     HStack(spacing: 8) {
-                        StatusCapsule(Pill("\(plan.stores.count) 个隔离对象库", .incoming))
-                        StatusCapsule(Pill("\(plan.protectedCommits) 个精确提交已受保护", .success), icon: "checkmark.shield")
+                        StatusCapsule(Pill("\(plan.stores.count) 个历史缓存库", .incoming))
+                        StatusCapsule(Pill("\(plan.protectedCommits) 个历史提交已受保护", .success), icon: "checkmark.shield")
                         Spacer()
-                        Button("确认压缩对象库") {
+                        Button("确认压缩缓存") {
                             let sink = app.tasks.progressSink
-                            run("压缩并核验隔离对象库") {
+                            run("压缩并核验历史缓存") {
                                 let result = try await engine.executeStorageCompaction(plan, progress: sink)
                                 compactPlan = nil
                                 try await reload()

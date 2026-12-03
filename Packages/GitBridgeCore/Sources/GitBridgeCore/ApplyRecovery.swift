@@ -71,7 +71,7 @@ extension BridgeEngine {
         let sourceCache = managedGit(sourceURL(repository.id))
         let ancestorBase = plan.sourceSnapshot.selectedOID ?? plan.checkpoint.canonicalAnchor
         guard try await sourceCache.isAncestor(ancestorBase, candidate), try await sourceCache.isAncestor(plan.restoredHead, candidate) else {
-            throw BridgeError.mapping("候选不能 fast-forward 包含计划基线 / 恢复 tip")
+            throw BridgeError.mapping("候选分支不能快进包含计划中的同步记录")
         }
         let object = try await GitObjects.commit(candidate, in: sourceCache)
         if updatesOtherBranch {
@@ -185,7 +185,7 @@ extension BridgeEngine {
             _ = try await original.checked(["update-ref", "-d", recovery.temporaryRef, candidate])
             recovery.state = "applied"
             recovery.detail = isCreatingBranch
-                ? "已创建本机分支 \(plan.target.sourceBranch) 并启用同步基线；原当前分支、工作文件、remote 与 identity 保留"
+                ? "已创建本机分支 \(plan.target.sourceBranch) 并启用同步记录；原当前分支、工作文件、远端与身份保持不变"
                 : updatesOtherBranch
                 ? "已更新未检出分支 \(plan.target.sourceBranch)；当前分支与工作文件未改动，原 remote / identity 保留"
                 : "HEAD/tree/index/status 已核验，原 remote / identity 保留；后续 push 是独立操作"

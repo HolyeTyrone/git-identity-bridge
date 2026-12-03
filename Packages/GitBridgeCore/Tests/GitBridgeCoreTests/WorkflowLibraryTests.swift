@@ -81,11 +81,11 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual([PublishMode.incremental, .initial, .migration].map { Presentation.mode($0).text }, ["追加", "首次推送", "覆盖历史"])
         XCTAssertEqual(Presentation.mode(.migration).tone, .danger)
         XCTAssertEqual([PlanningFailureKind.remoteAhead, .localHistoryChanged, .remoteHistoryChanged, .baselineMissing, .authentication, .other].map { Presentation.failure($0).text },
-                       ["需先取回", "历史不连续", "远端历史已变化", "缺少同步基线", "认证失败", "无法推送"])
+                       ["需先取回", "历史不连续", "远端历史已变化", "缺少同步记录", "认证失败", "无法推送"])
         XCTAssertEqual(Presentation.failure(nil).text, "无法推送")
         let someone = Identity(name: "林", email: "lin@a.test")
         XCTAssertEqual([nil, .localDefault, .reverseMapping, .preserve, .identity(someone), .explicit(author: .preserve, committer: .preserve)].map { Presentation.restore($0) },
-                       ["跟随默认", "本机默认", "按映射反向", "保留原样", "指定：林", "单独设置"])
+                       ["跟随默认", "本机默认", "按映射反向", "保留原样", "指定：林", "自定义规则"])
         var unified = target("refs/heads/main")
         unified.rules.author = .unify(Identity(name: "B 名", email: "b@b.test"))
         XCTAssertEqual(Presentation.author(local: someone, target: unified), "林 → B 名")
@@ -96,13 +96,13 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
 
     func testReceiveFailureExplainsCauseAndNextStep() {
         let rewritten = Presentation.receiveFailure("B 上的 main 历史被改写（force push / rebase），不能自动合入", peerName: "B 电脑")
-        XCTAssertEqual(rewritten.cause, "B 电脑 上这个分支的历史被改写过（force push / rebase）")
+        XCTAssertEqual(rewritten.cause, "B 电脑 上这个分支的历史被改写过")
         XCTAssertTrue(rewritten.advice.contains("覆盖 B 电脑 上的历史"))
         let ambiguous = Presentation.receiveFailure("跨分支基准存在反向映射歧义：6ca3b611910d3f1c9254bcab7dd304ea74db2ef0", peerName: "B")
         XCTAssertEqual(ambiguous.cause, "这个分支和本机其他分支对同一个提交的同步记录对不上")
         XCTAssertFalse(ambiguous.cause.contains("6ca3b61"), "原因里不放 OID，OID 留在技术细节")
-        XCTAssertEqual(Presentation.receiveFailure("ssh: connect to host b.test port 22: Connection refused", peerName: "B").cause, "连接 B 的远端失败")
-        XCTAssertEqual(Presentation.receiveFailure("远端在预演过程中变化，请重新分析", peerName: "B").cause, "检查期间仓库或远端有变化")
+        XCTAssertEqual(Presentation.receiveFailure("ssh: connect to host b.test port 22: Connection refused", peerName: "B").cause, "连接 B 远端失败")
+        XCTAssertEqual(Presentation.receiveFailure("远端在预演过程中变化，请重新分析", peerName: "B").cause, "检查期间仓库或远端发生了变化")
         let unknown = Presentation.receiveFailure("奇怪的错误", peerName: "B")
         XCTAssertEqual(unknown.cause, "检查这个分支时出错")
         XCTAssertFalse(unknown.advice.isEmpty)
@@ -152,9 +152,9 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         let restore = Presentation.restoreSummary(incoming)
         XCTAssertEqual(restore.short, "Alice → Peer 等 2 组")
         XCTAssertEqual(restore.full.split(separator: "\n").map(String.init), [
-            "作者：\(localA.display) → \(remote.display)（2 个提交）",
-            "作者：\(localB.display) → \(remote.display)（1 个提交）",
-            "提交者：\(remote.display) → \(localB.display)（3 个提交）",
+            "作者：\(localA.display) → \(remote.display) · 2 个提交",
+            "作者：\(localB.display) → \(remote.display) · 1 个提交",
+            "提交者：\(remote.display) → \(localB.display) · 3 个提交",
         ])
         XCTAssertEqual(restore.coAuthors.map(\.text), ["移除协作者：CoDev · 1 个提交"])
         XCTAssertEqual(restore.coAuthors.first?.tone, .warning)
@@ -183,14 +183,14 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Presentation.transportPill(for: "git@github.com:org/repo.git"), Pill("SSH", .incoming))
         XCTAssertEqual(Presentation.transportPill(for: "https://github.com/org/repo.git"), Pill("HTTPS", .success))
         XCTAssertEqual(Presentation.transportPill(for: "http://git.lan/team/repo.git"), Pill("HTTP", .warning))
-        XCTAssertEqual(Presentation.transportPill(for: "/tmp/bare.git"), Pill("本机 bare", .neutral))
+        XCTAssertEqual(Presentation.transportPill(for: "/tmp/bare.git"), Pill("本机裸仓库", .neutral))
 
         let fixedSSH = SSHProfile(mode: .fixed, keyPath: "/Users/me/.ssh/id_ed25519_work", publicFingerprint: "SHA256:abcdef1234567890wxyz")
         XCTAssertEqual(Presentation.authSummary(url: "git@github.com:org/repo.git", ssh: fixedSSH), "SSH · id_ed25519_work")
         let httpsUser = SSHProfile(mode: .automatic, httpsUsername: "cw-dev")
         XCTAssertEqual(Presentation.authSummary(url: "https://github.com/org/repo.git", ssh: httpsUser), "HTTPS · cw-dev")
         XCTAssertEqual(Presentation.authSummary(url: "http://git.lan/org/repo.git", ssh: SSHProfile()), "HTTP · 系统钥匙串")
-        XCTAssertEqual(Presentation.authSummary(url: "/tmp/bare.git", ssh: fixedSSH), "本机 bare")
+        XCTAssertEqual(Presentation.authSummary(url: "/tmp/bare.git", ssh: fixedSSH), "本机裸仓库")
 
         let candidate = SSHCandidate(
             fingerprint: "SHA256:9kF3abc1234567890a8Q",

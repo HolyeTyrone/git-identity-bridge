@@ -134,10 +134,10 @@ struct TaskCenterView: View {
 
     static func kindLabel(_ kind: String) -> String {
         switch kind {
-        case "push": "推送"
-        case "apply": "合入"
-        case "remote-edit": "修改源 remote"
-        case "sync": "取回分析"
+        case "push": "交出"
+        case "apply": "取回合入"
+        case "remote-edit": "修改源远端"
+        case "sync": "取回检查"
         default: kind
         }
     }
@@ -188,11 +188,11 @@ struct TaskDetailView: View {
 
     private var title: String {
         switch (task.kind, task.state) {
-        case ("push", .unknown): "待核验推送"
+        case ("push", .unknown): "待核验交出"
         case ("apply", .needsRecovery): "需检查的合入"
-        case ("push", .prepared): "未执行推送"
+        case ("push", .prepared): "未执行交出"
         case ("apply", .succeeded): "已完成合入"
-        case ("push", .succeeded) where publish?.mode == .migration: "迁移推送"
+        case ("push", .succeeded) where publish?.mode == .migration: "覆盖历史交出"
         default: TaskCenterView.kindLabel(task.kind)
         }
     }
@@ -242,10 +242,10 @@ struct TaskDetailView: View {
         switch (task.kind, task.state) {
         case ("push", .unknown):
             if let publish {
-                facts([("计划推送的 OID", publish.rewrite.head), ("推送前远端", publish.expectedRemote ?? "分支不存在")])
+                facts([("计划推送提交", publish.rewrite.head), ("交出前远端", publish.expectedRemote ?? "分支不存在")])
             }
             HStack {
-                Button("重新核验") { run("核验推送结果") { [engine, id = task.id, sink = app.tasks.progressSink] in _ = try await engine.verifyUnknownPush(taskID: id, progress: sink) } }
+                Button("重新核验") { run("核验交出结果") { [engine, id = task.id, sink = app.tasks.progressSink] in _ = try await engine.verifyUnknownPush(taskID: id, progress: sink) } }
                     .buttonStyle(.borderedProminent).disabled(app.tasks.isBusy).accessibilityIdentifier("task-verify")
                 logButton
             }
@@ -260,22 +260,22 @@ struct TaskDetailView: View {
         case ("push", .prepared):
             HStack {
                 Button("重新打开") { reopen() }.disabled(app.tasks.isBusy).accessibilityIdentifier("task-reopen")
-                Button("丢弃") { run("丢弃推送计划") { [engine, id = task.id] in try await engine.discardPreparedPublish(taskID: id) } }
+                Button("丢弃") { run("丢弃交出计划") { [engine, id = task.id] in try await engine.discardPreparedPublish(taskID: id) } }
                     .disabled(app.tasks.isBusy).accessibilityIdentifier("task-discard")
             }
         case ("apply", .succeeded):
             if let recovery {
                 facts([("合入前 HEAD", recovery.sourceSnapshot.head ?? "无"), ("合入后", recovery.candidateHead),
                        ("备份", recovery.backupRemovedAt.map { "已于 \($0.formatted(date: .abbreviated, time: .shortened)) 释放" } ?? "保留中")])
-                Toggle("固定这份恢复备份", isOn: Binding(get: { pinned }, set: { pin($0) }))
-                    .help("固定后不参与自动清理")
+                Toggle("永久保留这份恢复备份", isOn: Binding(get: { pinned }, set: { pin($0) }))
+                    .help("勾选后不参与自动清理")
                     .disabled(app.tasks.isBusy || recovery.backupRemovedAt != nil)
                     .accessibilityIdentifier("task-pin")
                 HStack { backupButton; logButton }
             }
         default:
             if let guidance = publish?.remoteRefreshGuidance, task.state == .succeeded {
-                Text("在 B 上已有的克隆需要刷新到新历史：").font(.callout)
+                Text("在 \(publish?.target.name ?? "另一台电脑") 上已有的克隆需要刷新到新历史：").font(.callout)
                 CommandBox(command: guidance.command, identifier: "task-copy-guidance")
                 Text(guidance.explanation).font(.caption).foregroundStyle(.secondary)
             }

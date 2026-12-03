@@ -118,9 +118,9 @@ struct SendSheet: View {
                     HStack(spacing: 12) {
                         ToneIconBadge(systemImage: allOK ? "checkmark" : "exclamationmark.triangle", tone: allOK ? .success : .warning, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(allOK ? "已确认推送 \(repoCount) 个仓库" : "推送完成 · \(succeeded.count)/\(flow.results.count) 已确认")
+                            Text(allOK ? "已交给 \(flow.peerName) · \(repoCount) 个仓库" : "交出完成 · \(succeeded.count)/\(flow.results.count) 已确认")
                                 .font(.headline)
-                            Text(allOK ? "远端 OID 核验一致，同步基线已更新" : "部分分支结果待核验或失败")
+                            Text(allOK ? "远端提交核对一致，同步记录已更新" : "部分分支结果待核验或失败")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -149,7 +149,7 @@ struct SendSheet: View {
             default:
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 if flow.phase == .review {
-                    Button("推送到 \(flow.peerName) · \(flow.confirmCount) 个仓库") { Task { await flow.push() } }
+                    Button("交给 \(flow.peerName) · \(flow.confirmCount) 个仓库") { Task { await flow.push() } }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                         .disabled(flow.confirmCount == 0 || app.tasks.isBusy)
@@ -231,7 +231,7 @@ struct SendRepositoryCard: View {
                     .accessibilityIdentifier("send-select-\(name)-\(branch)")
                 StatusCapsule(Presentation.mode(plan.mode))
                 BranchChip(name: route)
-                Text("\(plan.rewrite.total) 个提交 · 新建 \(plan.rewrite.created) · 复用 \(plan.rewrite.reused)")
+                Text("共 \(plan.rewrite.total) 个提交 · 本次改写 \(plan.rewrite.created) · 已复用 \(plan.rewrite.reused)")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -377,7 +377,7 @@ struct OverrideSheet: View {
                                 Text(Redactor.clean(plan.target.url)).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 HStack(spacing: 6) {
                                     StatusCapsule(Pill(plan.oldRemoteBackup != nil ? "旧远端已备份" : "无旧远端可备份", plan.oldRemoteBackup != nil ? .success : .neutral))
-                                    StatusCapsule(Pill("显式 lease", .warning))
+                                    StatusCapsule(Pill("防误覆盖保护", .warning))
                                 }
                             }
                         }
