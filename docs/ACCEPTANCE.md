@@ -8,7 +8,7 @@
 
 | 项目 | 结果 |
 |---|---|
-| Core（`swift test --package-path Packages/GitBridgeCore`） | 195 个测试，0 failures（含 Workflow 界面状态层；最终审查补的 2 条回归先失败后通过） |
+| Core（`swift test --package-path Packages/GitBridgeCore`） | 199 个测试，0 failures（含 Workflow 界面状态层、跨分支复用与并行取回的回归） |
 | UI tests（14 条，见 [`BUILD.md`](BUILD.md)） | Release 全量 14 条通过，`** TEST SUCCEEDED **`，用时 247 秒 |
 | Release 打包（`Scripts/package-app.sh Release`） | 通过：1.5.0 / build 10，arm64，最低 macOS 14.0，ad-hoc 签名校验通过，生成 `dist/GitIdentityBridge-arm64.zip` 与 `SHA256SUMS.txt` |
 | 安全检查：`grep -rn "reset --hard\|stash\|clean -\|--force[^-]" App Packages/GitBridgeCore/Sources/GitBridgeWorkflow` | 0 处命中 |

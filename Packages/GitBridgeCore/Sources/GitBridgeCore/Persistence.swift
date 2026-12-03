@@ -166,6 +166,17 @@ public actor BridgeStore {
     public func mappings(epochID: UUID) throws -> [CommitMapping] {
         try connection.rows("SELECT json FROM mappings WHERE epoch_id=?", values: [Self.key(epochID)]).map { try Codec.decode(CommitMapping.self, $0[0]) }
     }
+    /// The maps of `epochID` whose published commit is one of `published` (looked up in chunks).
+    public func mappings(epochID: UUID, published: [String]) throws -> [CommitMapping] {
+        var result: [CommitMapping] = []
+        for start in stride(from: 0, to: published.count, by: 400) {
+            let chunk = published[start..<min(start + 400, published.count)]
+            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            result += try connection.rows("SELECT json FROM mappings WHERE epoch_id=? AND published IN (\(marks))",
+                                          values: [Self.key(epochID)] + chunk.map { Data($0.utf8) }).map { try Codec.decode(CommitMapping.self, $0[0]) }
+        }
+        return result
+    }
     public func saveMappings(_ maps: [CommitMapping]) throws {
         try connection.transaction {
             for map in maps {

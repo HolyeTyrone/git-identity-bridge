@@ -41,6 +41,91 @@ final class HandoffReceiveTests: XCTestCase, @unchecked Sendable {
         XCTAssertNotNil(checkpoint)
     }
 
+    /// B merges develop into main: main's receive reuses the commits develop already handed over instead of
+    /// restoring identity-changed twins, and a later new branch finds one consistent mapping.
+    func testCommitsHandedOverOnAnotherBranchAreReusedNotRestoredAsTwins() async throws {
+        let f = try await GitFixture.make()
+        let git = f.git(f.source)
+        _ = try await git.checked(["switch", "-c", "develop"])
+        let teammate = Identity(name: "李 娜", email: "lina@team.test")
+        let developCommit = try await f.commit(at: f.source, file: "dev.txt", content: "d\n", message: "队友提交", author: teammate, committer: teammate)
+        _ = try await git.checked(["switch", "main"])
+        let (project, peer, repos) = try await f.handedOffProject(branches: ["refs/heads/develop", "refs/heads/main"])
+        let remote = try await f.bRemote(repos[0])
+        let clone = f.root.appendingPathComponent("B 合并 \(UUID().uuidString)")
+        _ = try await f.git(f.root).checked(["clone", "--no-local", "--", remote.path, clone.path])
+        let bGit = f.git(clone, author: f.bAuthor, committer: f.bAuthor)
+        _ = try await bGit.checked(["merge", "--ff-only", "origin/develop"])
+        _ = try await bGit.checked(["push", "--", remote.path, "HEAD:refs/heads/main"])
+
+        let first = try await receive(f, project, peer)
+        XCTAssertTrue(first.items.allSatisfy { $0.failure == nil }, "\(first.items.compactMap(\.failure))")
+        let results = try await applyAll(f, first)
+        XCTAssertEqual(results.map(\.state), [.applied], "\(results.map(\.detail))")
+        let mainHead = try await git.oid("refs/heads/main")
+        XCTAssertEqual(mainHead, developCommit, "复用 develop 已交出的原提交，不生成身份不同的孪生提交")
+
+        try await f.collaboratorCommit(repos[0], branch: "hotfix", file: "h.txt", content: "h\n")
+        let second = try await receive(f, project, peer)
+        XCTAssertTrue(second.items.allSatisfy { $0.failure == nil }, "\(second.items.compactMap(\.failure))")
+        XCTAssertTrue(second.items.contains { $0.isNewBranch && $0.remoteRef == "refs/heads/hotfix" })
+    }
+
+    /// Two local commits that differ only in author publish to one commit (unified export identity). Donors that
+    /// disagree used to stop every new remote branch with "反向映射歧义"; now one donor wins and the other is skipped.
+    func testConflictingDonorIsSkippedForNewRemoteBranch() async throws {
+        let f = try await GitFixture.make()
+        let git = f.git(f.source)
+        _ = try await git.checked(["switch", "-c", "develop"])
+        let tick = f.tick
+        let onDevelop = try await f.commit(at: f.source, file: "x.txt", content: "x\n", message: "同一提交", author: Identity(name: "甲", email: "a1@team.test"))
+        _ = try await git.checked(["switch", "main"])
+        f.tick = tick
+        let onMain = try await f.commit(at: f.source, file: "x.txt", content: "x\n", message: "同一提交", author: Identity(name: "乙", email: "a2@team.test"))
+        XCTAssertNotEqual(onDevelop, onMain)
+        let (project, peer, repos) = try await f.handedOffProject(branches: ["refs/heads/develop", "refs/heads/main"])
+        let remote = try await f.bRemote(repos[0])
+        let publishedMain = try await f.git(remote).oid("refs/heads/main")
+        let publishedDevelop = try await f.git(remote).oid("refs/heads/develop")
+        XCTAssertEqual(publishedMain, publishedDevelop, "两个本机提交发布成同一个提交")
+
+        try await f.collaboratorCommit(repos[0], branch: "hotfix", file: "h.txt", content: "h\n")
+        let batch = try await receive(f, project, peer)
+        let hotfix = try XCTUnwrap(batch.items.first { $0.remoteRef == "refs/heads/hotfix" })
+        XCTAssertNil(hotfix.failure)
+        let results = try await applyAll(f, batch)
+        XCTAssertEqual(results.map(\.state), [.applied], "\(results.map(\.detail))")
+        let parent = try await git.text(["rev-parse", "refs/heads/hotfix^"])
+        XCTAssertTrue([onMain, onDevelop].contains(parent), "新分支接在一个已交接分支的原提交上")
+    }
+
+    /// Remote reads dominate a receive. Each repository is listed once, each incoming branch is fetched once
+    /// (no extra ls-remote), and repositories are checked in parallel: with a 2 s delay on every remote call,
+    /// the whole check takes less than the sum of the delays, which a sequential check can never do.
+    func testReceiveReadsRemotesOncePerBranchAndChecksRepositoriesInParallel() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject(extra: ["前端 仓库", "服务 仓库"])
+        for (index, repo) in repos.enumerated() { try await f.collaboratorCommit(repo, file: "b\(index).txt", content: "b\n") }
+        let remoteRoot = f.root.appendingPathComponent("B").path
+        let log = f.root.appendingPathComponent("远端调用.log"), wrapper = f.root.appendingPathComponent("git-wrapper.sh")
+        // Single quotes: the fixture path deliberately contains `;$-`.
+        let script = "#!/bin/sh\ncase \"$*\" in *'\(remoteRoot)'*) printf '%s\\n' \"$*\" >> '\(log.path)'; sleep 2;; esac\nexec /usr/bin/git \"$@\"\n"
+        try FileSystem.write(Data(script.utf8), to: wrapper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        let engine = try BridgeEngine(root: f.state, gitExecutable: wrapper.path)
+        try await engine.startup()
+        let started = Date()
+        let batch = try await engine.prepareReceive(scope: .project(project.id), peerID: peer.id)
+        let elapsed = Date().timeIntervalSince(started)
+        try await engine.shutdown()
+        XCTAssertEqual(batch.items.count, 3)
+        XCTAssertTrue(batch.items.allSatisfy { $0.failure == nil }, "\(batch.items.compactMap(\.failure))")
+        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(calls.filter { $0.contains("ls-remote") }.count, 3, calls.joined(separator: "\n"))
+        XCTAssertEqual(calls.filter { $0.contains(" fetch ") || $0.hasPrefix("fetch ") }.count, 3, calls.joined(separator: "\n"))
+        XCTAssertLessThan(elapsed, Double(calls.count) * 2, "远端调用应并行，耗时 \(Int(elapsed)) 秒")
+    }
+
     func testDirtyRepositoryBlocksWholeBatchAndSkippingItLetsOthersApply() async throws {
         let f = try await GitFixture.make()
         let (project, peer, repos) = try await f.handedOffProject(extra: ["前端 仓库"])

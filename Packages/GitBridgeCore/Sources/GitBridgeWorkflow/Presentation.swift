@@ -122,4 +122,39 @@ public enum Presentation {
         }
         return "\(local?.name ?? "—") → \(exported)"
     }
+
+    /// A branch that cannot be received, in plain words: what happened and what to do. The raw message stays
+    /// available as technical detail.
+    public static func receiveFailure(_ raw: String, peerName: String) -> (cause: String, advice: String) {
+        func has(_ parts: String...) -> Bool { parts.contains { raw.localizedCaseInsensitiveContains($0) } }
+        if has("历史被改写", "force push") {
+            return ("\(peerName) 上这个分支的历史被改写过（force push / rebase）",
+                    "在 \(peerName) 上恢复原来的历史后重新检查；如果以本机为准，可以在仓库详情里用「覆盖 \(peerName) 上的历史」重新交出。")
+        }
+        if has("不连续", "reset / rebase", "reset/rebase") {
+            return ("本机这个分支做过 reset / rebase，和上次交接的历史接不上",
+                    "如果是有意修改，在仓库详情里用「覆盖 \(peerName) 上的历史」重新交出；否则先把本机分支恢复到包含上次交接的提交。")
+        }
+        if has("映射歧义", "同步记录不一致") {
+            return ("这个分支和本机其他分支对同一个提交的同步记录对不上",
+                    "其他分支可以照常合入。点「重新检查」再试；仍然出现时，在仓库详情查看各分支状态，必要时重新交出相关分支。")
+        }
+        if has("还没有交接成功", "尚无已同步的基准分支") {
+            return ("这个仓库还没有交接成功过的分支", "先「交给 \(peerName)」完成一次推送，再取回 \(peerName) 上的新分支。")
+        }
+        if has("未知 parent") {
+            return ("\(peerName) 上这个分支包含本机不认识的提交",
+                    "它不是从已交接的分支拉出来的。请在 \(peerName) 上基于已交接的分支重新创建，再取回。")
+        }
+        if has("已不存在", "被删除") {
+            return ("\(peerName) 上这个分支已经不存在", "点「重新检查」刷新；如果确实删除了，可以停止交接这个分支。")
+        }
+        if has("ssh", "connect", "Permission denied", "Could not read from remote", "认证", "timed out", "超时") {
+            return ("连接 \(peerName) 的远端失败", "检查网络和 SSH key（交接设置 › 检查连接），然后点「重新检查」。")
+        }
+        if has("变化", "已失效", "stale") {
+            return ("检查期间仓库或远端有变化", "点「重新检查」再试一次。")
+        }
+        return ("检查这个分支时出错", "可以先合入其他分支；展开「技术细节」查看原因，或点「重新检查」再试。")
+    }
 }

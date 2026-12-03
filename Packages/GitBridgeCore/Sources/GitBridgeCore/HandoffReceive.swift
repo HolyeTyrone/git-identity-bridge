@@ -53,11 +53,11 @@ extension BridgeEngine {
                                progress: ProgressSink? = nil) async throws -> ReceiveBatch {
         let peer = try await peer(peerID)
         let repositories = try await repositories(in: scope)
-        var statuses: [RepositoryHandoffStatus] = []
-        for (index, repository) in repositories.enumerated() {
-            try Task.checkCancellation()
-            statuses.append(await repositoryStatus(repository, peer: peer))
-            progress?(ProgressEvent(stage: "交接检查", message: repository.name, fraction: Double(index + 1) / Double(repositories.count)))
+        // Repositories are independent (own common directory, stores and remote): check them in parallel.
+        let statuses = try await boundedConcurrentMap(repositories, limit: Self.receiveConcurrency) { repository in
+            let status = await self.repositoryStatus(repository, peer: peer)
+            progress?(ProgressEvent(stage: "交接检查", message: repository.name))
+            return status
         }
         try await store.savePlan(HandoffStatus(scope: scope, peerID: peerID, checkedAt: Date(), repositories: statuses),
                                  id: HandoffStatus.planID(scope: scope, peerID: peerID), kind: Self.handoffStatusKind)
@@ -71,11 +71,13 @@ extension BridgeEngine {
         }
         do {
             if !records.isEmpty { _ = try await withLocks(records.map(\.commonDirectory)) { try await self.inspector.preflight(records, progress: progress) } }
-            for status in candidates {
-                guard let repository = repositories.first(where: { $0.id == status.repositoryID }) else { continue }
-                let analyzed = try await receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, progress: progress)
-                batch.items += try await receiveOrder(analyzed.items)
-                batch.remoteDeletedTargetIDs += analyzed.remoteDeleted
+            let analyzed = try await boundedConcurrentMap(candidates, limit: Self.receiveConcurrency) { status -> (items: [ReceiveItem], remoteDeleted: [UUID]) in
+                guard let repository = repositories.first(where: { $0.id == status.repositoryID }) else { return ([], []) }
+                return try await self.receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, progress: progress)
+            }
+            for result in analyzed {
+                batch.items += try await receiveOrder(result.items)
+                batch.remoteDeletedTargetIDs += result.remoteDeleted
             }
         } catch BridgeError.blocked(let issues) {
             batch.blocked = issues; batch.items = []; batch.remoteDeletedTargetIDs = []
@@ -213,7 +215,7 @@ extension BridgeEngine {
             switch branch.state {
             case .remoteAhead, .diverged:
                 items.append(try await analyzedItem(repository: repository, targetID: branch.targetID, remoteRef: branch.targetRef, localRef: branch.sourceRef, isNew: false) {
-                    try await self.analyzeBranchForBatch(targetID: branch.targetID, progress: progress)
+                    try await self.analyzeBranchForBatch(targetID: branch.targetID, observedRemote: branch.remoteHead, progress: progress)
                 })
             case .remoteRewritten:
                 items.append(failed("B 上的 \(branch.targetRef.dropFirst("refs/heads/".count)) 历史被改写（force push / rebase），不能自动合入"))
@@ -242,7 +244,7 @@ extension BridgeEngine {
                 continue
             }
             items.append(try await analyzedItem(repository: repository, targetID: pending?.id, remoteRef: remoteRef, localRef: localRef, isNew: true) {
-                try await self.analyzeRemoteBranch(donorTargetID: donorID, remoteRef: remoteRef, localRef: localRef, progress: progress)
+                try await self.analyzeRemoteBranch(donorTargetID: donorID, remoteRef: remoteRef, localRef: localRef, snapshot: true, progress: progress)
             })
         }
         return (items, deleted)
@@ -276,5 +278,31 @@ extension BridgeEngine {
             ranked.append((rank, index, item))
         }
         return ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.item)
+    }
+}
+
+extension BridgeEngine {
+    /// How many repositories a receive checks at the same time.
+    static let receiveConcurrency = 4
+}
+
+/// Runs `work` for every element with at most `limit` in flight; results keep the input order. The first error
+/// cancels the rest.
+func boundedConcurrentMap<T: Sendable, R: Sendable>(_ items: [T], limit: Int, _ work: @escaping @Sendable (T) async throws -> R) async throws -> [R] {
+    try await withThrowingTaskGroup(of: (Int, R).self) { group in
+        var results = [R?](repeating: nil, count: items.count)
+        var next = 0
+        while next < min(max(limit, 1), items.count) {
+            let index = next; next += 1
+            group.addTask { (index, try await work(items[index])) }
+        }
+        while let (index, value) = try await group.next() {
+            results[index] = value
+            if next < items.count {
+                let following = next; next += 1
+                group.addTask { (following, try await work(items[following])) }
+            }
+        }
+        return results.map { $0! }
     }
 }

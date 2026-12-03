@@ -10,6 +10,8 @@ public struct BranchHandoffStatus: Codable, Hashable, Sendable {
     public var sourceRef: String
     public var targetRef: String
     public var state: BranchHandoffState
+    /// The remote OID the check saw; a batch receive analyses exactly this snapshot.
+    public var remoteHead: String? = nil
     init(_ target: PublishTarget, _ state: BranchHandoffState) {
         targetID = target.id; sourceRef = target.sourceRef; targetRef = target.targetRef; self.state = state
     }
@@ -134,7 +136,9 @@ extension BridgeEngine {
                 continue
             }
             let state = await branchState(target, checkpoint: checkpoint, local: heads[target.sourceRef], remote: remote[target.targetRef], source: source, auth: auth)
-            status.branches.append(BranchHandoffStatus(target, state))
+            var branch = BranchHandoffStatus(target, state)
+            branch.remoteHead = remote[target.targetRef]
+            status.branches.append(branch)
         }
         status.newRemoteBranches = remote.keys.filter { !baselined.contains($0) && !binding.ignoredRemoteBranches.contains($0) }.sorted()
         if binding.branchMode == .all {

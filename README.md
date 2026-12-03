@@ -46,7 +46,7 @@ Scripts/package-app.sh Release
 
 所有自动化 Git 验证都创建临时工作区与本地 bare remote。桌面 tests 同样通过真实 Git 完成发布、协作者提交、拉回和应用，命令见 `docs/BUILD.md`。
 
-当前版本 **1.5.0 / build 10**：**195 个 Core tests、14 个 Release 桌面回归用例全量通过**。桌面用例需要 macOS Automation Mode，见 [`docs/BUILD.md`](docs/BUILD.md)。性能对比见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
+当前版本 **1.5.0 / build 10**：**199 个 Core tests、14 个 Release 桌面回归用例全量通过**。桌面用例需要 macOS Automation Mode，见 [`docs/BUILD.md`](docs/BUILD.md)。性能对比见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
 
 保留原目标上的显式历史覆盖、空间统计、最近 3 份成功应用备份、手动固定、清理预览和保护全部映射版本的对象库压缩；自动清理默认关闭。历史替换成功后提供其他电脑的强制更新命令与复制按钮，重启后仍可查看。空间与恢复边界见 [`docs/STORAGE.md`](docs/STORAGE.md)。
 

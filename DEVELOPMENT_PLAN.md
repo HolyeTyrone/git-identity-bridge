@@ -234,7 +234,7 @@ App：使用 `xcodebuild -project GitIdentityBridge.xcodeproj -scheme GitIdentit
 
 ## 7. M0→M5 实现与验收状态
 
-2026-11-08 完成普通完整 Git 工作区上的核心流程与 SwiftUI 桌面交互；2026-12-02 迭代至 1.5.0 / build 10。当前验证为 **195 个 Core tests、14 个 Release 桌面回归用例全量通过**；1.4.2 时另有 CLI 六组双向流程验收通过。验证使用新建临时仓库及本地 bare remote，具体运行记录见验收文档。
+2026-11-08 完成普通完整 Git 工作区上的核心流程与 SwiftUI 桌面交互；2026-12-02 迭代至 1.5.0 / build 10。当前验证为 **199 个 Core tests、14 个 Release 桌面回归用例全量通过**；1.4.2 时另有 CLI 六组双向流程验收通过。验证使用新建临时仓库及本地 bare remote，具体运行记录见验收文档。
 
 1.4.2 根据重复扫描与逐提交 Git 调用的性能诊断优化核心路径：inspector 按 common directory / 精确 HEAD 缓存成功的完整历史能力结果，状态、锁、index 和配置每次复核；目录与 Git 路径查询合批，preflight 去掉展示数据读取。导出和导入按 128 个提交批量读取真实映射对象，保留 tree/parents 和身份预览。UI 将进度合并到独立状态，每 100ms 更新；任务表按写入 revision 重读，阶段、用时、任务导航和 Finder 可在执行中使用。新增 4 条 Core 和 1 条 Release UI 回归，大历史用例使用 24,001 个真实提交，取消后核对源状态与空 bare remote。测量方法和结果见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
 
@@ -261,6 +261,6 @@ App：使用 `xcodebuild -project GitIdentityBridge.xcodeproj -scheme GitIdentit
 
 1.1.0 Release 独立运行时通过 UI 向两个本地目标发布四个分支并复查 OID；每个目标分支的 tree 等于对应 source 分支，两个目标身份不同，四个 epoch/checkpoint 独立保存。source 全部 refs、index、工作文件、remote 和 identity 配置摘要保持。完整测试矩阵、限制与外部条件见 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)，机器可读证据见 [`docs/evidence/verification.json`](docs/evidence/verification.json)。
 
-1.5.0 / build 10（已实现）：Core 交接层加 App 层重写。Core 新增电脑档案、交接范围默认值与绑定（`plans` 新 kind，schema 仍为 2）、交接设置落地为发布目标组、跟随默认的重新落地、旧目标组归类、只读状态检查、批量取回（整批阻断、单分支失败隔离、固定合入顺序）、批量交出（结构化失败原因、「全部」模式补建目标、停止交接），以及未检出分支的带旧值 `update-ref` 合入。App 按 [`docs/superpowers/specs/2026-12-02-ui-redesign-design.md`](docs/superpowers/specs/2026-12-02-ui-redesign-design.md) 重写：`GitBridgeWorkflow` 模块承载可测试的界面状态（任务槽、资料库、交接流程），视图为侧栏 + 项目总览、交接设置、交给 B / 从 B 取回 sheet、差异窗口、仓库详情、任务与恢复、设置窗口和旧数据归类。验证：195 个 Core tests、14 个 Release UI tests 全部通过，Release 打包通过。
+1.5.0 / build 10（已实现）：Core 交接层加 App 层重写。Core 新增电脑档案、交接范围默认值与绑定（`plans` 新 kind，schema 仍为 2）、交接设置落地为发布目标组、跟随默认的重新落地、旧目标组归类、只读状态检查、批量取回（整批阻断、单分支失败隔离、固定合入顺序）、批量交出（结构化失败原因、「全部」模式补建目标、停止交接），以及未检出分支的带旧值 `update-ref` 合入。App 按 [`docs/superpowers/specs/2026-12-02-ui-redesign-design.md`](docs/superpowers/specs/2026-12-02-ui-redesign-design.md) 重写：`GitBridgeWorkflow` 模块承载可测试的界面状态（任务槽、资料库、交接流程），视图为侧栏 + 项目总览、交接设置、交给 B / 从 B 取回 sheet、差异窗口、仓库详情、任务与恢复、设置窗口和旧数据归类。验证：199 个 Core tests、14 个 Release UI tests 全部通过，Release 打包通过。
 
 交付路径：`dist/Git Identity Bridge.app`、`dist/GitIdentityBridge-arm64.zip`、`dist/GitIdentityBridge-source.zip`。构建见 [`docs/BUILD.md`](docs/BUILD.md)，map/checkpoint 与备份恢复见 [`docs/RECOVERY.md`](docs/RECOVERY.md)。

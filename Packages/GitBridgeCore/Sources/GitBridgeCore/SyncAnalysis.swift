@@ -139,7 +139,9 @@ extension BridgeEngine {
         Codec.derivedUUID("remote-branch-discovery:\(groupID.uuidString)")
     }
 
-    public func analyzeRemoteBranch(donorTargetID: UUID, remoteRef: String, localRef: String? = nil, selectedRepositoryIDs: [UUID]? = nil, progress: ProgressSink? = nil) async throws -> SyncPlan {
+    /// `snapshot`: part of a batch receive; the fetched remote state is the plan, without a second remote read at the end.
+    public func analyzeRemoteBranch(donorTargetID: UUID, remoteRef: String, localRef: String? = nil, selectedRepositoryIDs: [UUID]? = nil,
+                                    snapshot: Bool = false, progress: ProgressSink? = nil) async throws -> SyncPlan {
         let destinationLocalRef = localRef ?? remoteRef
         try await validateRef(remoteRef)
         try await validateRef(destinationLocalRef)
@@ -205,7 +207,7 @@ extension BridgeEngine {
                 )
                 persist = true
             }
-            return try await self.analyzeUntrackedTargetLocked(target: branchTarget, persist: persist, repositories: scope, progress: progress)
+            return try await self.analyzeUntrackedTargetLocked(target: branchTarget, persist: persist, repositories: scope, snapshot: snapshot, progress: progress)
         }
     }
 
@@ -237,16 +239,18 @@ extension BridgeEngine {
     }
     /// Batch receive: the plan's snapshots cover only the target's own branch, so applying one
     /// branch of a repository never invalidates the plans of its other branches.
-    func analyzeBranchForBatch(targetID: UUID, progress: ProgressSink?) async throws -> SyncPlan {
+    /// `observedRemote`: the OID the status check fetched moments ago; when its objects are local the plan uses
+    /// that snapshot instead of reading the remote again.
+    func analyzeBranchForBatch(targetID: UUID, observedRemote: String? = nil, progress: ProgressSink?) async throws -> SyncPlan {
         let target = try await store.target(targetID)
         var record = try await store.repository(target.repositoryID)
         record.sourceRef = target.sourceRef
         let scope = [record]
         return try await withLocks([record.commonDirectory]) {
-            try await self.analyzeSyncLocked(target: target, repositories: scope, progress: progress)
+            try await self.analyzeSyncLocked(target: target, repositories: scope, observedRemote: observedRemote, progress: progress)
         }
     }
-    private func analyzeSyncLocked(target: PublishTarget, repositories: [RepositoryRecord], progress: ProgressSink?) async throws -> SyncPlan {
+    private func analyzeSyncLocked(target: PublishTarget, repositories: [RepositoryRecord], observedRemote: String? = nil, progress: ProgressSink?) async throws -> SyncPlan {
         let snapshots = try await inspector.preflight(repositories, progress: progress)
         guard let snapshot = snapshots.first(where: { $0.repositoryID == target.repositoryID && $0.selectedRef == target.sourceRef }), let localHead = snapshot.selectedOID else { throw BridgeError.invalid("选中源 ref 缺少 HEAD") }
         var repository = try await store.repository(target.repositoryID); repository.sourceRef = target.sourceRef
@@ -272,10 +276,16 @@ extension BridgeEngine {
             guard try await publish.oid(checkpoint.remoteHead) == checkpoint.remoteHead else {
                 throw BridgeError.mapping("已确认发布提交的对象库丢失或不完整，请恢复完整同步备份")
             }
-            log.emit(ProgressEvent(taskID: id, stage: "读取远端", message: "查询 \(target.displayName) 的当前分支"))
-            guard let remote = try await remoteHead(target, git: publish) else { throw BridgeError.stale("已同步远端分支被删除；停止自动合并") }
-            log.emit(ProgressEvent(taskID: id, stage: "拉取远端对象", message: "下载到隔离对象库并核对远端连续性"))
-            try await fetchRemote(target, expected: remote, git: publish, ref: "refs/bridge/observed")
+            let remote: String, fromStatus: Bool
+            if let observed = observedRemote, try await publish.run(["cat-file", "-e", "\(observed)^{commit}"]).exitCode == 0 {
+                // The status check of this receive already fetched these objects: no second network round trip.
+                _ = try await publish.checked(["update-ref", "refs/bridge/observed", observed])
+                remote = observed; fromStatus = true
+            } else {
+                log.emit(ProgressEvent(taskID: id, stage: "拉取远端对象", message: "下载 \(target.displayName) 到隔离对象库并核对远端连续性"))
+                guard let fetched = try await fetchRemoteHead(target, git: publish, ref: "refs/bridge/observed") else { throw BridgeError.stale("已同步远端分支被删除；停止自动合并") }
+                remote = fetched; fromStatus = false
+            }
             guard try await publish.isAncestor(checkpoint.remoteHead, remote) else { throw BridgeError.stale("远端发生 force push / rebase；不是保存基线的后代") }
             _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", publishPath.path, "+refs/bridge/observed:refs/bridge/remote/\(target.id.uuidString)/\(baseline.id.uuidString)"])
             let epoch = try await importEpoch(target: target, baseline: baseline)
@@ -289,7 +299,10 @@ extension BridgeEngine {
                 publish = next
             }
             log.emit(ProgressEvent(taskID: id, stage: "恢复远端身份", message: "核对精确 anchor，只恢复远端新增节点"))
-            let restored = try await HistoryRewriteEngine(store: store).restore(remoteHead: remote, checkpoint: checkpoint, epoch: epoch, git: source, taskID: id, progress: { log.emit($0) })
+            let siblings = try await confirmedSiblingMappings(target: target, epoch: epoch, checkpoint: checkpoint, remote: remote, repository: repository, source: source)
+            if !siblings.isEmpty { log.emit(ProgressEvent(taskID: id, stage: "复用其他分支", message: "\(siblings.count) 个提交已由其他分支交接，直接复用本机原提交")) }
+            let restored = try await HistoryRewriteEngine(store: store).restore(remoteHead: remote, checkpoint: checkpoint, epoch: epoch, git: source, siblings: siblings,
+                                                                             taskID: id, progress: { log.emit($0) })
             let localNew = Int(try await source.text(["rev-list", "--count", "\(checkpoint.localHeadAtSync)..\(localHead)"])) ?? 0
             let fromAnchor = Int(try await source.text(["rev-list", "--count", "\(checkpoint.canonicalAnchor)..\(localHead)"])) ?? 0
             let remoteNew = Int(try await publish.text(["rev-list", "--count", "\(checkpoint.remoteHead)..\(remote)"])) ?? 0
@@ -336,8 +349,10 @@ extension BridgeEngine {
             let localChanges = try await GitChangePreviews.files(from: checkpoint.localHeadAtSync, to: localHead, in: source)
             let applicationChanges = try await GitChangePreviews.files(from: localHead, to: displayHead, in: source)
             try await inspector.revalidate(snapshots, repositories: repositories, progress: { log.emit($0) })
-            log.emit(ProgressEvent(taskID: id, stage: "远端复核", message: "确认远端分支在预演期间未发生变化"))
-            guard try await remoteHead(target, git: publish) == remote else { throw BridgeError.stale("远端在预演过程中变化，请重新分析") }
+            if !fromStatus {
+                log.emit(ProgressEvent(taskID: id, stage: "远端复核", message: "确认远端分支在预演期间未发生变化"))
+                guard try await remoteHead(target, git: publish) == remote else { throw BridgeError.stale("远端在预演过程中变化，请重新分析") }
+            }
             let plan = SyncPlan(id: id, target: target, epochID: epoch.id, snapshots: snapshots, sourceSnapshot: snapshot, checkpoint: checkpoint, authentication: auth,
                                 remoteHead: remote, restoredHead: restored.head, candidateHead: candidate, outcome: outcome, localNewCommits: localNew,
                                 localCommitsFromAnchor: fromAnchor, remoteNewCommits: remoteNew, changedFiles: files, diffStat: Redactor.clean(stat), conflicts: conflicts,
@@ -357,7 +372,7 @@ extension BridgeEngine {
         }
     }
 
-    private func analyzeUntrackedTargetLocked(target proposed: PublishTarget, persist: Bool, repositories: [RepositoryRecord], progress: ProgressSink?) async throws -> SyncPlan {
+    private func analyzeUntrackedTargetLocked(target proposed: PublishTarget, persist: Bool, repositories: [RepositoryRecord], snapshot: Bool = false, progress: ProgressSink?) async throws -> SyncPlan {
         // A new or updated pending target (persist == true) is saved only after the preflight,
         // donor and remote-ref checks pass; blocked or failed previews leave no target row behind.
         let target = proposed
@@ -476,13 +491,11 @@ extension BridgeEngine {
 
             log.emit(ProgressEvent(taskID: id, stage: "准备认证", message: "读取此目标的 SSH / credential profile"))
             let auth = try await ssh.prepare(target: target, source: repository, runner: runner)
-            log.emit(ProgressEvent(taskID: id, stage: "读取远端新分支", message: "查询 \(target.name) · \(target.targetBranch)"))
+            log.emit(ProgressEvent(taskID: id, stage: "拉取远端对象", message: "下载 \(target.name) · \(target.targetBranch) 到隔离对象库"))
             let remoteGit = managedGit(sourcePath, authentication: auth)
-            guard let remote = try await remoteHead(target, git: remoteGit) else {
+            guard let remote = try await fetchRemoteHead(target, git: remoteGit, ref: scratch + "/observed") else {
                 throw BridgeError.stale("远端分支 \(target.targetBranch) 已不存在")
             }
-            log.emit(ProgressEvent(taskID: id, stage: "拉取远端对象", message: "下载 \(target.targetBranch) 到隔离对象库"))
-            try await fetchRemote(target, expected: remote, git: remoteGit, ref: scratch + "/observed")
             if persist {
                 try await store.saveTarget(target)
                 var task = try await store.task(id); task.targetID = target.id; try await store.saveTask(task)
@@ -500,9 +513,22 @@ extension BridgeEngine {
                 desired.rules.coAuthors = referenceBaseline.rules.coAuthors
             }
             let rewriter = HistoryRewriteEngine(store: store)
-            let inherited = try await rewriter.collectCrossBranchConfirmedMappings(
-                from: verifiedSources, repositoryID: target.repositoryID, url: desired.url, rules: desired.rules,
+            // The branch B started the new one from goes first; a donor whose maps disagree with it is skipped.
+            let order = try await donorPriority(donors.map { ($0.checkpoint.remoteHead, $0.checkpoint.updated, $0.target.targetRef) }, newHead: remote, git: source)
+            let ordered = order.map { verifiedSources[$0] }, orderedDonors = order.map { donors[$0] }
+            let collected = try await rewriter.collectCrossBranchConfirmedMappings(
+                from: ordered, repositoryID: target.repositoryID, url: desired.url, rules: desired.rules,
                 localBranchHeads: donorHeads + (existingLocalOID.map { [$0] } ?? []), sourceGit: source)
+            let inherited = collected.mappings
+            if let winner = collected.kept.first {
+                for index in collected.skipped {
+                    let reason = "\(orderedDonors[index].target.sourceBranch)：与 \(orderedDonors[winner].target.sourceBranch) 的同步记录不一致，本次以 \(orderedDonors[winner].target.sourceBranch) 为准"
+                    skipped.append(reason)
+                    log.emit(ProgressEvent(taskID: id, stage: "跳过基准分支", message: reason))
+                }
+            }
+            verifiedSources = collected.kept.map { ordered[$0] }
+            donors = collected.kept.map { orderedDonors[$0] }
             let excludingRemoteHeads = Array(Set(verifiedSources.map { $0.checkpoint.remoteHead })).sorted()
             let walk = Set(try await GitObjects.commits(remote, excludingMany: excludingRemoteHeads, in: source))
             let epoch = try await untrackedMappingEpoch(target: target, desired: desired, inherited: inherited, walk: walk)
@@ -625,7 +651,9 @@ extension BridgeEngine {
             let localChanges = existingLocalOID != nil ? try await GitChangePreviews.files(from: forkMapping.canonical, to: comparisonBaseOID, in: source) : []
             let applicationChanges = try await GitChangePreviews.files(from: comparisonBaseOID, to: displayHead, in: source)
             try await inspector.revalidate(snapshots, repositories: preflightScope, progress: { log.emit($0) })
-            guard try await remoteHead(target, git: publish) == remote else { throw BridgeError.stale("远端新分支在预演过程中发生变化，请重新分析") }
+            if !snapshot {
+                guard try await remoteHead(target, git: publish) == remote else { throw BridgeError.stale("远端新分支在预演过程中发生变化，请重新分析") }
+            }
             guard (try await rawRepoGit.oid(target.sourceRef)) == existingLocalOID else {
                 throw BridgeError.stale("预演期间本机同名分支状态发生变化，请重新分析")
             }

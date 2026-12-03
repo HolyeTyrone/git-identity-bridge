@@ -94,6 +94,20 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Presentation.author(local: nil, target: nil), "—")
     }
 
+    func testReceiveFailureExplainsCauseAndNextStep() {
+        let rewritten = Presentation.receiveFailure("B 上的 main 历史被改写（force push / rebase），不能自动合入", peerName: "B 电脑")
+        XCTAssertEqual(rewritten.cause, "B 电脑 上这个分支的历史被改写过（force push / rebase）")
+        XCTAssertTrue(rewritten.advice.contains("覆盖 B 电脑 上的历史"))
+        let ambiguous = Presentation.receiveFailure("跨分支基准存在反向映射歧义：6ca3b611910d3f1c9254bcab7dd304ea74db2ef0", peerName: "B")
+        XCTAssertEqual(ambiguous.cause, "这个分支和本机其他分支对同一个提交的同步记录对不上")
+        XCTAssertFalse(ambiguous.cause.contains("6ca3b61"), "原因里不放 OID，OID 留在技术细节")
+        XCTAssertEqual(Presentation.receiveFailure("ssh: connect to host b.test port 22: Connection refused", peerName: "B").cause, "连接 B 的远端失败")
+        XCTAssertEqual(Presentation.receiveFailure("远端在预演过程中变化，请重新分析", peerName: "B").cause, "检查期间仓库或远端有变化")
+        let unknown = Presentation.receiveFailure("奇怪的错误", peerName: "B")
+        XCTAssertEqual(unknown.cause, "检查这个分支时出错")
+        XCTAssertFalse(unknown.advice.isEmpty)
+    }
+
     func testTemplateDisplayRoundTrip() {
         XCTAssertEqual(Presentation.displayTemplate("git@b.test:x/{repoName}.git"), "git@b.test:x/{仓库名}.git")
         XCTAssertEqual(Presentation.storedTemplate("git@b.test:x/{仓库名}.git"), "git@b.test:x/{repoName}.git")

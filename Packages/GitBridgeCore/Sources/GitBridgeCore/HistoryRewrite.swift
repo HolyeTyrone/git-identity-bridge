@@ -63,7 +63,10 @@ public struct HistoryRewriteEngine: Sendable {
         return summary
     }
 
-    public func restore(remoteHead: String, checkpoint: SyncCheckpoint, epoch: MappingEpoch, git: GitClient, taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {
+    /// `siblings`: exact maps other branches of the repository confirmed (same URL and export identity), keyed by
+    /// published OID. A remote commit found there reuses that original local commit instead of becoming a restored twin.
+    public func restore(remoteHead: String, checkpoint: SyncCheckpoint, epoch: MappingEpoch, git: GitClient, siblings: [String: CommitMapping] = [:],
+                        taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {
         let existing = try await store.mappings(epochID: epoch.id)
         var reverse = Dictionary(uniqueKeysWithValues: existing.map { ($0.published, $0) })
         var canonical = Dictionary(uniqueKeysWithValues: existing.map { ($0.canonical, $0.published) })
@@ -75,10 +78,11 @@ public struct HistoryRewriteEngine: Sendable {
             try Task.checkCancellation()
             var pending: [CommitMapping] = []
             let objects = try await GitObjects.batch(Array(ids[start..<min(start + 128, ids.count)]), in: git)
-            let reused = try Dictionary(uniqueKeysWithValues: await GitObjects.batch(objects.compactMap { reverse[$0.oid]?.canonical }, in: git).map { object in
+            let wanted = Array(Set(objects.compactMap { reverse[$0.oid]?.canonical ?? siblings[$0.oid]?.canonical }))
+            let reused = try Dictionary(await GitObjects.batch(wanted, in: git).map { object in
                 guard object.type == "commit" else { throw BridgeError.mapping("导入 map 指向非 commit 对象") }
                 return (object.oid, try CommitObject(data: object.data))
-            })
+            }, uniquingKeysWith: { first, _ in first })
             for object in objects {
                 let commit = try CommitObject(data: object.data)
                 if (summary.commitPreviews?.count ?? 0) < 30 {
@@ -95,6 +99,17 @@ public struct HistoryRewriteEngine: Sendable {
                     identityPreview.record(.author, from: commit.author.identity, to: original.author.identity)
                     identityPreview.record(.committer, from: commit.committer.identity, to: original.committer.identity)
                     identityPreview.recordCoAuthors(from: commit, to: original)
+                    summary.reused += 1; continue
+                }
+                if let sibling = siblings[object.oid], let original = reused[sibling.canonical], canonical[sibling.canonical] == nil,
+                   sibling.tree == commit.tree, sibling.publishedParents == commit.parents, sibling.canonicalParents == parents,
+                   original.tree == commit.tree, original.parents == parents {
+                    identityPreview.record(.author, from: commit.author.identity, to: original.author.identity)
+                    identityPreview.record(.committer, from: commit.committer.identity, to: original.committer.identity)
+                    identityPreview.recordCoAuthors(from: commit, to: original)
+                    let map = CommitMapping(epochID: epoch.id, canonical: sibling.canonical, published: object.oid, tree: commit.tree,
+                                            canonicalParents: parents, publishedParents: commit.parents, direction: sibling.direction, provenance: "sibling-confirmed")
+                    reverse[object.oid] = map; canonical[sibling.canonical] = object.oid; pending.append(map)
                     summary.reused += 1; continue
                 }
                 guard !commit.parents.isEmpty else { throw BridgeError.mapping("远端新增根节点没有可验证的原历史 anchor") }
@@ -180,7 +195,7 @@ public struct HistoryRewriteEngine: Sendable {
 
     /// Collects (and verifies against real objects) the confirmed ancestry maps of the donor
     /// branches. Nothing is saved; the caller chooses the epoch and re-keys the maps.
-    func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient) async throws -> [CommitMapping] {
+    func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient) async throws -> (mappings: [CommitMapping], kept: [Int], skipped: [Int]) {
         guard !sources.isEmpty, !localBranchHeads.isEmpty else {
             throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步基线")
         }
@@ -189,8 +204,11 @@ public struct HistoryRewriteEngine: Sendable {
         var collectedByPublished: [String: CommitMapping] = [:]
         var collectedByCanonical: [String: CommitMapping] = [:]
 
-        for entry in sources {
+        var kept: [Int] = [], skipped: [Int] = []
+        for (index, entry) in sources.enumerated() {
             let checkpoint = entry.checkpoint, baseline = entry.baseline
+            var donorByPublished: [String: CommitMapping] = [:]
+            var conflicts = false
             guard baseline.repositoryID == repositoryID,
                   try TargetURL.normalized(baseline.url) == TargetURL.normalized(url),
                   baseline.rules.hasSameExportIdentity(as: rules) else {
@@ -227,18 +245,21 @@ public struct HistoryRewriteEngine: Sendable {
                           canonical.parents == expectedParents else {
                         throw BridgeError.mapping("基准映射的真实 tree 或 parent 不一致，停止继承")
                     }
-                    if let existing = collectedByPublished[map.published], existing.canonical != map.canonical {
-                        throw BridgeError.mapping("跨分支基准存在反向映射歧义：\(map.published)")
-                    }
-                    if let existing = collectedByCanonical[map.canonical], existing.published != map.published {
-                        throw BridgeError.mapping("跨分支基准存在正向映射歧义：\(map.canonical)")
-                    }
-                    collectedByPublished[map.published] = map
-                    collectedByCanonical[map.canonical] = map
+                    // Donors that disagree (e.g. a twin commit an older version restored) are skipped as a whole,
+                    // never mixed: the kept donors stay one consistent mapping.
+                    if let existing = collectedByPublished[map.published], existing.canonical != map.canonical { conflicts = true }
+                    if let existing = collectedByCanonical[map.canonical], existing.published != map.published { conflicts = true }
+                    donorByPublished[map.published] = map
                 }
             }
+            if conflicts { skipped.append(index); continue }
+            for map in donorByPublished.values {
+                collectedByPublished[map.published] = map
+                collectedByCanonical[map.canonical] = map
+            }
+            kept.append(index)
         }
-        return collectedByPublished.values.sorted { $0.published < $1.published }
+        return (collectedByPublished.values.sorted { $0.published < $1.published }, kept, skipped)
     }
 
     public func restoreFromConfirmedAncestry(remoteHead: String, excludingRemoteHeads: [String], epoch: MappingEpoch, git: GitClient, taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {

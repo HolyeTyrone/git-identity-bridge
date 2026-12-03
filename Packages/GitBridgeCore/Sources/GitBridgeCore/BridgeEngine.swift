@@ -234,12 +234,9 @@ public actor BridgeEngine {
             }
         }
     }
+    static let localRemoteNotBare = "本地发布目标必须是独立 bare remote，源工作区不能作为发布服务"
     func remoteHead(_ target: PublishTarget, git: GitClient) async throws -> String? {
-        if case .local(let path) = try TargetURL.parse(target.url) {
-            guard !path.hasPrefix(root.path + "/"), path != root.path else { throw BridgeError.invalid("不能把应用对象库作为发布目标") }
-            let remote = GitClient(path: path, runner: runner, managed: true)
-            guard try await remote.text(["rev-parse", "--is-bare-repository"]) == "true" else { throw BridgeError.invalid("本地发布目标必须是独立 bare remote，源工作区不能作为发布服务") }
-        }
+        try await validateLocalRemote(target.url)
         let output = try await git.checked(["ls-remote", "--refs", "--", target.url, target.targetRef], timeout: 60).text
         var head: String?
         for line in output.split(separator: "\n") {

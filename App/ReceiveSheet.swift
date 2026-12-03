@@ -60,15 +60,48 @@ struct ReceiveSheet: View {
         return app.library.targets.filter { ids.contains($0.id) }
     }
 
+    /// Repositories in the order their first branch appears.
+    private func repositoryOrder(_ items: [ReceiveItem]) -> [UUID] {
+        var seen: Set<UUID> = [], order: [UUID] = []
+        for item in items where seen.insert(item.repositoryID).inserted { order.append(item.repositoryID) }
+        return order
+    }
+
+    @ViewBuilder private func summary(_ items: [ReceiveItem]) -> some View {
+        let ready = items.filter(flow.isApplicable).count
+        let failed = items.filter { $0.failure != nil }.count
+        let waiting = items.count - ready - failed
+        if !items.isEmpty {
+            HStack(spacing: 16) {
+                Label("\(ready) 个分支可以合入", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                if waiting > 0 { Label("\(waiting) 个要先处理冲突", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+                if failed > 0 { Label("\(failed) 个暂时不能取回", systemImage: "xmark.circle.fill").foregroundStyle(.red) }
+            }
+            .font(.callout)
+            .accessibilityIdentifier("receive-summary")
+        }
+    }
+
     private var review: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 18) {
                 ErrorLine(text: app.tasks.lastError)
                 let items = flow.batch?.items ?? []
+                summary(items)
                 if items.isEmpty && deletedTargets.isEmpty { Text("\(flow.peerName) 上没有新内容").foregroundStyle(.secondary) }
-                ForEach(items) { item in
-                    ReceiveItemCard(flow: flow, item: item, name: name(item.repositoryID),
-                                    onRestore: { restoreTarget = RestoreTarget(id: item.repositoryID) }, openTasks: openTasks)
+                ForEach(repositoryOrder(items), id: \.self) { repositoryID in
+                    let group = items.filter { $0.repositoryID == repositoryID }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder").foregroundStyle(.secondary)
+                            Text(name(repositoryID)).font(.headline)
+                            Text("\(group.count) 个分支").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(group) { item in
+                            ReceiveItemCard(flow: flow, item: item, name: name(item.repositoryID),
+                                            onRestore: { restoreTarget = RestoreTarget(id: item.repositoryID) }, openTasks: openTasks)
+                        }
+                    }
                 }
                 ForEach(deletedTargets, id: \.id) { target in
                     HStack {
@@ -165,19 +198,29 @@ struct ReceiveItemCard: View {
     var body: some View {
         Card {
             if let failure = item.failure {
-                HStack(spacing: 8) {
-                    Image(systemName: "xmark.octagon").foregroundStyle(.red)
-                    Text(name).font(.headline)
-                    Text(Presentation.branch(item.remoteRef)).font(.body.monospaced())
+                let explained = Presentation.receiveFailure(failure, peerName: flow.peerName)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(Presentation.branch(item.remoteRef)) 暂时不能取回").font(.headline)
+                        Text(explained.cause)
+                        Text(explained.advice).font(.callout).foregroundStyle(.secondary)
+                        DisclosureGroup("技术细节") {
+                            Text(failure).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.caption)
+                    }
                     Spacer()
-                    Button("查看恢复记录", action: openTasks)
+                    Button("任务与恢复", action: openTasks)
                 }
-                Text(failure).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("receive-failure-\(name)-\(Presentation.branch(item.remoteRef))")
             } else if let plan {
                 header(plan)
                 commits(plan)
                 HStack(spacing: 6) {
-                    Text("作者还原：\(restoreText(plan))").font(.callout)
+                    let restore = restoreText(plan)
+                    Text("作者还原：\(restore.short)").font(.callout).help(restore.full)
                     Button("修改", action: onRestore).buttonStyle(.link).accessibilityIdentifier("receive-restore-\(name)")
                 }
                 files(plan)
@@ -188,7 +231,7 @@ struct ReceiveItemCard: View {
             }
         }
         .overlay {
-            if item.failure != nil { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.6)) }
+            if item.failure != nil { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.5)) }
         }
         .alert("改本机分支名", isPresented: $renaming) {
             TextField("分支名", text: $newName)
@@ -206,12 +249,11 @@ struct ReceiveItemCard: View {
                 .labelsHidden().toggleStyle(.checkbox)
                 .disabled(!flow.isApplicable(item))
                 .accessibilityIdentifier("receive-select-\(name)-\(branch)")
-            Text(name).font(.headline)
-            StatusCapsule(Presentation.outcome(plan.outcome))
             Text(item.isNewBranch && Presentation.branch(item.remoteRef) != branch ? "\(Presentation.branch(item.remoteRef)) → \(branch)" : branch)
-                .font(.body.monospaced())
-            if plan.remoteNewCommits > 0 { Text("\(plan.remoteNewCommits) 个新提交").foregroundStyle(.secondary) }
+                .font(.body.monospaced().weight(.semibold))
+            StatusCapsule(Presentation.outcome(plan.outcome))
             Spacer()
+            if plan.remoteNewCommits > 0 { Text("\(plan.remoteNewCommits) 个新提交").font(.callout).foregroundStyle(.secondary) }
             if item.isNewBranch {
                 Menu {
                     Button("改本机分支名…") { newName = branch; renaming = true }
@@ -246,10 +288,10 @@ struct ReceiveItemCard: View {
         }
     }
 
-    private func restoreText(_ plan: SyncPlan) -> String {
+    private func restoreText(_ plan: SyncPlan) -> (short: String, full: String) {
         let changes = (plan.restore.identityPreview ?? []).filter(\.changed)
-        guard let change = changes.first(where: { $0.role == .author }) ?? changes.first, let from = change.from, let to = change.to else { return "保留原样" }
-        return "\(from.display) → \(to.display)"
+        guard let change = changes.first(where: { $0.role == .author }) ?? changes.first, let from = change.from, let to = change.to else { return ("保留原样", "保留原样") }
+        return ("\(from.name) → \(to.name)", "\(from.display) → \(to.display)")
     }
 
     @ViewBuilder private func files(_ plan: SyncPlan) -> some View {
