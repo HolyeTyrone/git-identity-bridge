@@ -381,6 +381,7 @@ struct RepositoryDetailView: View {
 /// The repository's local default identity (used when received commits are restored); git config is never touched.
 struct LocalDefaultIdentitySheet: View {
     @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @Environment(\.dismiss) private var dismiss
     let repository: RepositoryRecord
     @State private var author = Identity(name: "", email: "")
@@ -388,13 +389,18 @@ struct LocalDefaultIdentitySheet: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("本机默认身份 · \(repository.name)").font(.title3.weight(.semibold))
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "detail-author") }
-                GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "detail-committer") }
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "本机默认身份", systemImage: "person", tone: .incoming, scopePill: repository.name)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "detail-author", presets: presets.saved) }
+                    GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "detail-committer", presets: presets.saved) }
+                }
+                ErrorLine(text: error)
             }
-            ErrorLine(text: error)
+            .padding(20)
+            Divider()
             HStack {
                 ShieldNote("不修改仓库 git config")
                 Spacer()
@@ -405,9 +411,10 @@ struct LocalDefaultIdentitySheet: View {
                     .disabled(app.tasks.isBusy)
                     .accessibilityIdentifier("detail-identity-save")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 520)
+        .frame(width: 540)
         .onAppear {
             let inspection = app.library.inspections[repository.id]
             author = repository.localAuthor ?? inspection?.author ?? author

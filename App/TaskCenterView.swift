@@ -32,10 +32,16 @@ struct TaskCenterView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 16).padding(.vertical, 10)
+            header
+                .padding(.horizontal, 18).padding(.vertical, 10)
+                .background(.bar)
             Divider()
             HSplitView {
-                table.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                table
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75))
+                    .padding(14)
+                    .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 Group {
                     if let selected {
                         ScrollView { TaskDetailView(task: selected).id(selected.id).padding(16) }
@@ -43,10 +49,12 @@ struct TaskCenterView: View {
                         ContentUnavailableView("选择一个任务", systemImage: "list.bullet.rectangle")
                     }
                 }
-                .frame(minWidth: 300, idealWidth: 380, maxWidth: 520, maxHeight: .infinity)
+                .frame(minWidth: 320, idealWidth: 400, maxWidth: 520, maxHeight: .infinity)
             }
             Divider()
-            events.padding(.horizontal, 16).padding(.vertical, 8)
+            events
+                .padding(.horizontal, 18).padding(.vertical, 10)
+                .background(.bar)
         }
         .navigationTitle("任务与恢复")
         .onAppear { if !app.tasks.needsAttention.isEmpty { filter = .attention } }
@@ -90,20 +98,28 @@ struct TaskCenterView: View {
     }
 
     private var events: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("实时事件").font(.headline)
+        let recent = Array(app.tasks.events.suffix(200).enumerated().reversed())
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("实时事件").font(.callout.weight(.semibold))
+                if !recent.isEmpty {
+                    StatusCapsule(Pill("\(recent.count)", .neutral))
+                }
+            }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    let recent = Array(app.tasks.events.suffix(200).enumerated().reversed())
-                    if recent.isEmpty { Text("暂无事件").foregroundStyle(.secondary) }
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    if recent.isEmpty { Text("暂无事件").font(.caption).foregroundStyle(.secondary) }
                     ForEach(recent, id: \.offset) { _, event in
                         Text(event.fraction.map { "\(event.stage) · \(event.message) · \(Int($0 * 100))%" } ?? "\(event.stage) · \(event.message)")
                             .font(.caption.monospaced()).lineLimit(2).textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
             }
-            .frame(height: 130)
+            .frame(height: 118)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
             .accessibilityIdentifier("task-events")
         }
     }
@@ -182,16 +198,39 @@ struct TaskDetailView: View {
     }
 
     var body: some View {
+        let tone: CardTone = switch task.state {
+        case .failed: .danger
+        case .unknown, .needsRecovery: .warning
+        case .succeeded: .plain
+        default: .plain
+        }
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(title).font(.title3.weight(.semibold))
-                StatusCapsule(TaskCenterView.pill(task.state))
-                Spacer()
+            Card(tone: tone) {
+                HStack(spacing: 10) {
+                    ToneIconBadge(systemImage: TaskCenterView.icon(task.state), tone: TaskCenterView.pill(task.state).tone, size: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(title).font(.headline)
+                            StatusCapsule(TaskCenterView.pill(task.state))
+                        }
+                        Text("\(task.created.formatted(date: .abbreviated, time: .shortened)) 创建 · \(task.updated.formatted(date: .abbreviated, time: .shortened)) 更新")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                if !task.detail.isEmpty {
+                    Text(task.detail)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .accessibilityIdentifier("task-detail")
+                }
             }
-            Text("\(task.created.formatted(date: .abbreviated, time: .shortened)) 创建 · \(task.updated.formatted(date: .abbreviated, time: .shortened)) 更新")
-                .font(.caption).foregroundStyle(.secondary)
-            if !task.detail.isEmpty { Text(task.detail).font(.callout).textSelection(.enabled).accessibilityIdentifier("task-detail") }
-            content
+            Card {
+                content
+            }
             ErrorLine(text: message)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,8 +284,8 @@ struct TaskDetailView: View {
     }
 
     private func target(_ plan: PublishPlan) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(Presentation.branch(plan.target.sourceRef)) → \(Presentation.branch(plan.target.targetRef))").font(.body.monospaced())
+        VStack(alignment: .leading, spacing: 4) {
+            BranchChip(name: "\(Presentation.branch(plan.target.sourceRef)) → \(Presentation.branch(plan.target.targetRef))")
             Text(Redactor.clean(plan.target.url)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }

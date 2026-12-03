@@ -11,7 +11,7 @@ struct SettingsView: View {
             BackupSettings().tabItem { Label("备份与恢复", systemImage: "externaldrive") }
             StorageSettings().tabItem { Label("空间", systemImage: "internaldrive") }
         }
-        .frame(width: 820, height: 620)
+        .frame(width: 840, height: 640)
     }
 }
 
@@ -25,30 +25,83 @@ struct GeneralSettings: View {
     @State private var working = false
 
     var body: some View {
-        Form {
-            Section("Git") {
-                LabeledContent("路径") {
-                    HStack {
-                        Text(installation?.executable ?? AppActions.gitPath).font(.callout.monospaced()).textSelection(.enabled)
-                        Button("选择 Git…") { chooseGit() }.disabled(working || app.tasks.isBusy).accessibilityIdentifier("settings-choose-git")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "terminal", tone: .incoming, size: 30)
+                        Text("Git").font(.headline)
+                        if let version = installation?.version {
+                            StatusCapsule(Pill(version, .success), icon: "checkmark")
+                        } else {
+                            StatusCapsule(Pill("未检测", .warning))
+                        }
+                        Spacer()
+                        Button("选择 Git…") { chooseGit() }
+                            .controlSize(.small)
+                            .disabled(working || app.tasks.isBusy)
+                            .accessibilityIdentifier("settings-choose-git")
+                    }
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
+                        GridRow {
+                            Text("可执行文件").foregroundStyle(.secondary).frame(minWidth: 76, alignment: .leading)
+                            Text(installation?.executable ?? AppActions.gitPath)
+                                .font(.callout.monospaced())
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        if let features = installation?.verifiedFeatures, !features.isEmpty {
+                            GridRow(alignment: .top) {
+                                Text("已验证能力").foregroundStyle(.secondary).padding(.top, 3)
+                                HStack(spacing: 6) {
+                                    ForEach(features, id: \.self) { feature in
+                                        StatusCapsule(Pill(feature, .neutral))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                LabeledContent("版本", value: installation?.version ?? "未检测")
-                if let features = installation?.verifiedFeatures, !features.isEmpty {
-                    LabeledContent("已验证能力") { Text(features.joined(separator: "、")).font(.callout) }
+
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "key", tone: .neutral, size: 30)
+                        Text("OpenSSH").font(.headline)
+                        Spacer()
+                        ShieldNote("私钥由系统保管")
+                    }
+                    Text(ssh.isEmpty ? "检测中…" : ssh)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(ssh.isEmpty ? .secondary : .primary)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .help("SSH 私钥由 OpenSSH / ssh-agent 使用；应用只保存路径、公钥指纹和 profile")
                 }
+
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "folder", tone: .neutral, size: 30)
+                        Text("应用数据").font(.headline)
+                        Spacer()
+                        Button("在 Finder 中显示") { AppActions.reveal(URL(fileURLWithPath: app.rootPath)) }
+                            .controlSize(.small)
+                    }
+                    Text(app.rootPath)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+
+                if let message { ErrorLine(text: message) }
             }
-            Section("OpenSSH") {
-                Text(ssh.isEmpty ? "检测中…" : ssh).font(.callout.monospaced()).textSelection(.enabled)
-                    .help("SSH 私钥由 OpenSSH / ssh-agent 使用；应用只保存路径、公钥指纹和 profile")
-            }
-            Section("数据") {
-                LabeledContent("数据目录") { Text(app.rootPath).font(.callout.monospaced()).textSelection(.enabled) }
-                Button("在 Finder 中显示") { AppActions.reveal(URL(fileURLWithPath: app.rootPath)) }
-            }
-            if let message { ErrorLine(text: message) }
+            .padding(20)
         }
-        .formStyle(.grouped)
         .task(id: app.rootPath) {
             installation = await app.engine.gitInstallation
             if ssh.isEmpty { ssh = await Self.sshVersion() }
@@ -98,57 +151,164 @@ struct PresetSettings: View {
     @State private var sshKeyPath: String?
     @State private var sshFingerprint: String?
     @State private var candidates: [SSHCandidate] = []
+    @State private var keyPickerOpen = false
     @State private var message: String?
 
+    private var selectedKeyTitle: String {
+        if let candidate = candidates.first(where: { $0.fingerprint == sshFingerprint || (sshKeyPath != nil && ($0.keyPath == sshKeyPath || $0.publicPath == sshKeyPath)) }) {
+            return "\(candidate.displayName) · \(candidate.shortFingerprint)"
+        }
+        if let path = sshKeyPath {
+            let url = URL(fileURLWithPath: path)
+            return url.pathExtension == "pub" ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+        }
+        if let fp = sshFingerprint { return String(fp.prefix(16)) }
+        return "关联 SSH key"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            List {
-                if presets.saved.isEmpty { Text("还没有身份预设").foregroundStyle(.secondary) }
-                ForEach(presets.saved) { preset in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(preset.title)
-                            Text("\(preset.name) <\(preset.email)>").font(.caption).foregroundStyle(.secondary)
-                            if let fingerprint = preset.sshFingerprint ?? preset.sshKeyPath {
-                                Label(fingerprint, systemImage: "key").font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "person.text.rectangle", tone: .incoming, size: 30)
+                        Text("已保存预设").font(.headline)
+                        StatusCapsule(Pill("\(presets.saved.count) 项", .neutral))
+                        Spacer()
+                    }
+                    if presets.saved.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.title2)
+                                .foregroundStyle(.tertiary)
+                            Text("还没有身份预设").font(.callout).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(presets.saved.enumerated()), id: \.element.id) { index, preset in
+                                presetRow(preset)
+                                if index < presets.saved.count - 1 { Divider().padding(.horizontal, 10) }
                             }
                         }
+                        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
+                    }
+                }
+
+                Card(tone: .subtle) {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "plus", tone: .neutral, size: 26)
+                        Text("添加预设").font(.headline)
                         Spacer()
-                        Button { presets.removePreset(preset.id) } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless)
-                            .accessibilityIdentifier("preset-remove-\(preset.title)")
                     }
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 9) {
+                        GridRow {
+                            Text("名称").foregroundStyle(.secondary).frame(minWidth: 70, alignment: .leading)
+                            TextField("例如：公司账号", text: $title)
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("preset-title")
+                        }
+                        GridRow {
+                            Text("作者与邮箱").foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                TextField("作者名", text: $name).accessibilityIdentifier("preset-name")
+                                TextField("邮箱", text: $email)
+                                    .font(.callout.monospaced())
+                                    .accessibilityIdentifier("preset-email")
+                            }
+                            .textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("SSH key").foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button { keyPickerOpen.toggle() } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "key").foregroundStyle(sshKeyPath == nil && sshFingerprint == nil ? Color.secondary : Color.blue)
+                                        Text(selectedKeyTitle).lineLimit(1)
+                                        Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .popover(isPresented: $keyPickerOpen, arrowEdge: .bottom) {
+                                    SSHKeyCandidatePopover(
+                                        candidates: candidates,
+                                        selectedPath: sshKeyPath,
+                                        selectedFingerprint: sshFingerprint,
+                                        matchEmail: email,
+                                        allowClear: true,
+                                        onSelect: { candidate in
+                                            keyPickerOpen = false
+                                            selectKey(candidate)
+                                        },
+                                        onClear: {
+                                            keyPickerOpen = false
+                                            sshKeyPath = nil
+                                            sshFingerprint = nil
+                                        },
+                                        onPickFile: {
+                                            keyPickerOpen = false
+                                            pickPublicKey()
+                                        }
+                                    )
+                                }
+                                Spacer()
+                                Button("添加") { add() }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || email.trimmingCharacters(in: .whitespaces).isEmpty)
+                                    .accessibilityIdentifier("preset-add")
+                            }
+                        }
+                    }
+                    ErrorLine(text: message)
                 }
             }
-            .frame(minHeight: 240)
-            Text("添加预设").font(.headline)
-            HStack {
-                TextField("名称", text: $title).accessibilityIdentifier("preset-title")
-                TextField("作者名", text: $name).accessibilityIdentifier("preset-name")
-                TextField("邮箱", text: $email).accessibilityIdentifier("preset-email")
-                Button("添加") { add() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || email.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityIdentifier("preset-add")
-            }
-            .textFieldStyle(.roundedBorder)
-            HStack(spacing: 8) {
-                Menu(sshFingerprint ?? "关联 SSH key") {
-                    if sshKeyPath != nil || sshFingerprint != nil {
-                        Button("不关联 SSH key") { sshKeyPath = nil; sshFingerprint = nil }
-                        Divider()
-                    }
-                    ForEach(candidates) { candidate in
-                        Button("\(candidate.displayName) · \(candidate.shortFingerprint)") { selectKey(candidate) }
-                    }
-                    Divider()
-                    Button("选择公钥文件…") { pickPublicKey() }
-                }
-                .fixedSize()
-                if let path = sshKeyPath { Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-            }
-            ErrorLine(text: message)
+            .padding(20)
         }
-        .padding(20)
         .task { if candidates.isEmpty { candidates = (try? await app.engine.ssh.candidates()) ?? [] } }
+    }
+
+    private func presetRow(_ preset: IdentityPreset) -> some View {
+        HStack(spacing: 11) {
+            ToneIconBadge(systemImage: "person", tone: .incoming, size: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(preset.title).font(.callout.weight(.semibold))
+                    if let keyLabel = presetKeyLabel(preset) {
+                        StatusCapsule(Pill(keyLabel, .neutral), icon: "key")
+                            .help(preset.sshKeyPath ?? preset.sshFingerprint ?? "")
+                    }
+                }
+                Text("\(preset.name) <\(preset.email)>")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            Button { presets.removePreset(preset.id) } label: {
+                Image(systemName: "trash").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("删除预设")
+            .accessibilityIdentifier("preset-remove-\(preset.title)")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+
+    private func presetKeyLabel(_ preset: IdentityPreset) -> String? {
+        if let path = preset.sshKeyPath {
+            let url = URL(fileURLWithPath: path)
+            let stem = url.pathExtension == "pub" ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+            if let fp = preset.sshFingerprint {
+                let short = fp.count > 16 ? "\(fp.prefix(15))…" : fp
+                return "\(stem) · \(short)"
+            }
+            return stem
+        }
+        if let fp = preset.sshFingerprint {
+            return fp.count > 18 ? "\(fp.prefix(17))…" : fp
+        }
+        return nil
     }
 
     private func selectKey(_ candidate: SSHCandidate) {
@@ -186,7 +346,9 @@ struct BackupSettings: View {
     @State private var backupPath = ""
     @State private var restorePath = ""
     @State private var backupResult: String?
+    @State private var backupSucceeded = true
     @State private var restoreResult: String?
+    @State private var restoreSucceeded = true
     @State private var restoring = false
 
     private static func url(_ path: String) -> URL? {
@@ -195,39 +357,85 @@ struct BackupSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section("备份") {
-                HStack {
-                    TextField("备份到", text: $backupPath, prompt: Text("应用目录外的新目录")).accessibilityIdentifier("settings-backup-path")
-                    Button("选择…") {
-                        if let url = AppActions.chooseSaveLocation(title: "备份到", name: "GitIdentityBridge 备份") { backupPath = url.path }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "arrow.up.doc", tone: .incoming, size: 30)
+                        Text("创建备份").font(.headline)
+                        Spacer()
+                        ShieldNote("不含源仓库与私钥")
+                    }
+                    HStack(spacing: 8) {
+                        TextField("应用目录外的新目录", text: $backupPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .accessibilityIdentifier("settings-backup-path")
+                        Button("选择…") {
+                            if let url = AppActions.chooseSaveLocation(title: "备份到", name: "GitIdentityBridge 备份") { backupPath = url.path }
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("创建备份") { createBackup() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(Self.url(backupPath) == nil || app.tasks.isBusy || restoring)
+                            .help("包含应用数据库、隔离历史、恢复记录、SSH profile 和日志；不含源仓库与私钥正文")
+                            .accessibilityIdentifier("settings-backup-create")
+                    }
+                    if let backupResult {
+                        Card(tone: backupSucceeded ? .success : .danger, padding: 10) {
+                            HStack(spacing: 8) {
+                                Image(systemName: backupSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(backupSucceeded ? Color.green : Color.red)
+                                Text(backupResult)
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("settings-backup-result")
+                            }
+                        }
                     }
                 }
-                HStack {
-                    Button("创建备份") { createBackup() }
-                        .disabled(Self.url(backupPath) == nil || app.tasks.isBusy || restoring)
-                        .help("包含应用数据库、隔离历史、恢复记录、SSH profile 和日志；不含源仓库与私钥正文")
-                        .accessibilityIdentifier("settings-backup-create")
-                    if let backupResult { Text(backupResult).font(.callout).textSelection(.enabled).accessibilityIdentifier("settings-backup-result") }
-                }
-            }
-            Section("从备份恢复") {
-                HStack {
-                    TextField("备份目录", text: $restorePath, prompt: Text("之前创建的备份目录")).accessibilityIdentifier("settings-restore-path")
-                    Button("选择…") {
-                        if let url = AppActions.chooseFolders(title: "选择备份目录", multiple: false).first { restorePath = url.path }
+
+                Card {
+                    HStack(spacing: 10) {
+                        ToneIconBadge(systemImage: "arrow.down.doc", tone: .override, size: 30)
+                        Text("从备份恢复").font(.headline)
+                        Spacer()
+                        ShieldNote("恢复到新目录，原数据不变")
+                    }
+                    HStack(spacing: 8) {
+                        TextField("之前创建的备份目录", text: $restorePath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .accessibilityIdentifier("settings-restore-path")
+                        Button("选择…") {
+                            if let url = AppActions.chooseFolders(title: "选择备份目录", multiple: false).first { restorePath = url.path }
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("恢复") { restore() }
+                            .disabled(Self.url(restorePath) == nil || app.tasks.isBusy || restoring)
+                            .help("校验清单和文件摘要后恢复到当前数据目录旁的新目录并切换，当前数据保持不动")
+                            .accessibilityIdentifier("settings-backup-restore")
+                    }
+                    if let restoreResult {
+                        Card(tone: restoreSucceeded ? .success : .danger, padding: 10) {
+                            HStack(spacing: 8) {
+                                Image(systemName: restoreSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(restoreSucceeded ? Color.green : Color.red)
+                                Text(restoreResult)
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("settings-restore-result")
+                            }
+                        }
                     }
                 }
-                HStack {
-                    Button("恢复") { restore() }
-                        .disabled(Self.url(restorePath) == nil || app.tasks.isBusy || restoring)
-                        .help("校验清单和文件摘要后恢复到当前数据目录旁的新目录并切换，当前数据保持不动")
-                        .accessibilityIdentifier("settings-backup-restore")
-                    if let restoreResult { Text(restoreResult).font(.callout).textSelection(.enabled).accessibilityIdentifier("settings-restore-result") }
-                }
             }
+            .padding(20)
         }
-        .formStyle(.grouped)
     }
 
     private func createBackup() {
@@ -237,9 +445,14 @@ struct BackupSettings: View {
         Task {
             let ok = await app.tasks.perform("创建备份") {
                 let manifest = try await engine.backup(to: destination)
+                backupSucceeded = true
                 backupResult = "备份完成：\(manifest.repositories) 个仓库、\(manifest.targets) 个发布目标、\(manifest.files.count) 个文件"
             }
-            if !ok { backupResult = "备份失败：\(app.tasks.lastError ?? "")"; app.tasks.clearError() }
+            if !ok {
+                backupSucceeded = false
+                backupResult = "备份失败：\(app.tasks.lastError ?? "")"
+                app.tasks.clearError()
+            }
         }
     }
 
@@ -254,13 +467,20 @@ struct BackupSettings: View {
             let ok = await app.tasks.perform("从备份恢复") {
                 _ = try await Task.detached { try BridgeEngine.restoreBackup(from: source, to: newRoot) }.value
             }
-            guard ok else { restoreResult = "恢复失败：\(app.tasks.lastError ?? "")"; app.tasks.clearError(); return }
+            guard ok else {
+                restoreSucceeded = false
+                restoreResult = "恢复失败：\(app.tasks.lastError ?? "")"
+                app.tasks.clearError()
+                return
+            }
             do {
                 let engine = try AppActions.makeEngine(root: newRoot.path)
                 if AppActions.dataRootOverride == nil { UserDefaults.standard.set(newRoot.path, forKey: "DataRoot") }
                 await app.replaceEngine(engine)
+                restoreSucceeded = true
                 restoreResult = "已恢复到 \(newRoot.path)"
             } catch {
+                restoreSucceeded = false
                 restoreResult = "恢复的数据无法打开：\(Redactor.clean(error.localizedDescription))"
             }
         }
@@ -276,13 +496,20 @@ private func storageSize(_ bytes: Int64) -> String {
 struct StorageMetric: View {
     let title: String
     let bytes: Int64
+    var systemImage: String = "internaldrive"
+    var tone: Tone = .neutral
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(storageSize(bytes)).font(.title3.weight(.semibold)).monospacedDigit()
+        Card(tone: tone == .warning && bytes > 0 ? .warning : .plain, padding: 12) {
+            HStack(spacing: 7) {
+                ToneIconBadge(systemImage: systemImage, tone: bytes > 0 ? tone : .neutral, size: 24)
+                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Text(storageSize(bytes))
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(tone == .warning && bytes > 0 ? Color.orange : Color.primary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -309,40 +536,55 @@ struct StorageSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     if let overview {
-                        HStack {
-                            StorageMetric(title: "应用状态总计", bytes: overview.totalBytes)
-                            StorageMetric(title: "隔离 Git 历史", bytes: overview.objectBytes)
-                            StorageMetric(title: "恢复备份", bytes: overview.recoveryBytes)
-                            StorageMetric(title: "可安全清理", bytes: overview.reclaimableBytes)
+                        HStack(spacing: 10) {
+                            StorageMetric(title: "应用状态总计", bytes: overview.totalBytes, systemImage: "internaldrive", tone: .incoming)
+                            StorageMetric(title: "隔离 Git 历史", bytes: overview.objectBytes, systemImage: "archivebox", tone: .neutral)
+                            StorageMetric(title: "恢复备份", bytes: overview.recoveryBytes, systemImage: "clock.arrow.circlepath", tone: .override)
+                            StorageMetric(title: "可安全清理", bytes: overview.reclaimableBytes, systemImage: "sparkles", tone: .warning)
                         }
                         usage(overview)
                         retentionSettings
                         backups(overview.backups)
                         maintenance
-                        history
+                        if !receipts.isEmpty || !compactions.isEmpty { history }
                     } else if loading {
-                        HStack { ProgressView(); Text("正在统计本地空间…") }.frame(maxWidth: .infinity).padding(40)
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在统计本地空间…").foregroundStyle(.secondary) }
+                            .frame(maxWidth: .infinity)
+                            .padding(48)
                     }
-                    if let status { Text(status).font(.callout).textSelection(.enabled).accessibilityIdentifier("storage-status") }
+                    if let status {
+                        Card(tone: .subtle, padding: 11) {
+                            Text(status)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("storage-status")
+                        }
+                    }
                 }
-                .padding(2)
+                .padding(20)
             }
             .accessibilityIdentifier("storage-management-scroll")
+            Divider()
             HStack {
                 if busy {
                     ProgressView().controlSize(.small)
-                    Text(app.tasks.activeTitle ?? "").font(.caption)
-                    Button("取消") { app.tasks.cancel() }
+                    Text(app.tasks.activeTitle ?? "").font(.caption).foregroundStyle(.secondary)
+                    Button("取消") { app.tasks.cancel() }.controlSize(.small)
+                } else {
+                    ShieldNote("源仓库与映射记录永不清理")
                 }
                 Spacer()
-                Button("刷新占用") { run("统计空间") { try await reload(resetPolicy: true) } }.disabled(busy)
+                Button("刷新占用") { run("统计空间") { try await reload(resetPolicy: true) } }
+                    .controlSize(.small)
+                    .disabled(busy)
             }
+            .padding(.horizontal, 20).padding(.vertical, 11)
+            .background(.bar)
         }
-        .padding(20)
         .task(id: app.rootPath) {
             do { try await reload(resetPolicy: true) } catch { status = Redactor.clean(error.localizedDescription) }
             loading = false
@@ -350,74 +592,108 @@ struct StorageSettings: View {
     }
 
     private func usage(_ overview: StorageOverview) -> some View {
-        DisclosureGroup("各仓库与发布目标的占用") {
-            ForEach(overview.repositories) { repository in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack { Text(repository.name).font(.headline); Spacer(); Text(storageSize(repository.totalBytes)).monospacedDigit() }
-                    Text("本机隔离历史：\(storageSize(repository.sourceBytes)) · 恢复记录与备份：\(storageSize(repository.recoveryBytes))")
-                        .font(.caption).foregroundStyle(.secondary)
-                    ForEach(repository.targets) { target in
-                        HStack {
-                            Text("\(target.name) · \(target.branch) · \(target.epochCount) 个历史版本")
-                            Spacer()
-                            Text(storageSize(target.bytes)).monospacedDigit()
+        Card {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(overview.repositories) { repository in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                ToneIconBadge(systemImage: "folder", tone: .incoming, size: 22)
+                                Text(repository.name).font(.callout.weight(.semibold))
+                                Spacer()
+                                Text(storageSize(repository.totalBytes)).font(.callout.weight(.medium)).monospacedDigit()
+                            }
+                            HStack(spacing: 8) {
+                                StatusCapsule(Pill("隔离历史 · \(storageSize(repository.sourceBytes))", .neutral))
+                                StatusCapsule(Pill("恢复备份 · \(storageSize(repository.recoveryBytes))", .neutral))
+                            }
+                            ForEach(repository.targets) { target in
+                                HStack(spacing: 8) {
+                                    Text(target.name).font(.caption).foregroundStyle(.secondary)
+                                    BranchChip(name: target.branch)
+                                    Text("\(target.epochCount) 个版本").font(.caption).foregroundStyle(.tertiary)
+                                    Spacer()
+                                    Text(storageSize(target.bytes)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
                         }
-                        .font(.caption)
+                        .padding(10)
+                        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    HStack(spacing: 8) {
+                        StatusCapsule(Pill("隔离合并副本 · \(storageSize(overview.stagingBytes))", .neutral))
+                        StatusCapsule(Pill("日志 · \(storageSize(overview.logBytes))", .neutral))
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("各仓库与发布目标占用").font(.headline)
+                    StatusCapsule(Pill("\(overview.repositories.count) 个仓库", .neutral))
+                }
             }
-            Text("隔离合并副本：\(storageSize(overview.stagingBytes)) · 日志：\(storageSize(overview.logBytes))。数值为当前磁盘分配量，外部完整备份需在其所在磁盘管理。")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var retentionSettings: some View {
-        GroupBox("备份保留策略") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Stepper("每个仓库分支保留最近 \(keepCount) 份成功合入的备份", value: $keepCount, in: 1...100)
-                        .accessibilityIdentifier("retained-backup-count")
-                    Spacer()
-                    Button("保存保留策略") {
-                        let keep = keepCount, auto = automatic
-                        run("保存保留策略") {
-                            try await engine.saveStoragePolicy(retainedApplicationBackups: keep, automaticCleanup: auto)
-                            try await reload(resetPolicy: true)
-                            status = auto ? "保留策略已保存；之后成功合入、推送及重启时自动清理。当前已有文件请查看下面的清理预览。"
-                                : "保留策略已保存；自动清理关闭，文件只在确认清理计划后释放。"
-                        }
+        Card {
+            HStack(spacing: 10) {
+                ToneIconBadge(systemImage: "slider.horizontal.3", tone: .neutral, size: 26)
+                Text("备份保留策略").font(.headline)
+                Spacer()
+                Button("保存保留策略") {
+                    let keep = keepCount, auto = automatic
+                    run("保存保留策略") {
+                        try await engine.saveStoragePolicy(retainedApplicationBackups: keep, automaticCleanup: auto)
+                        try await reload(resetPolicy: true)
+                        status = auto ? "保留策略已保存 · 自动清理已开启" : "保留策略已保存 · 仅按确认计划清理"
                     }
-                    .disabled(busy || !policyChanged)
-                    .accessibilityIdentifier("save-storage-policy")
                 }
-                Toggle("启用自动清理已完成副本及超过保留数量的成功合入备份", isOn: $automatic)
-                    .accessibilityIdentifier("automatic-storage-cleanup")
-                Text("手动固定、失败、待核验和未完成合入的恢复信息继续保留。自动清理默认关闭，升级不会直接删除旧备份。远端历史替换备份单独保留。")
-                    .font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(busy || !policyChanged)
+                .accessibilityIdentifier("save-storage-policy")
             }
-            .padding(8).disabled(busy)
+            Stepper("每个仓库分支保留最近 \(keepCount) 份成功合入的备份", value: $keepCount, in: 1...100)
+                .accessibilityIdentifier("retained-backup-count")
+            Toggle("启用自动清理已完成副本及超过保留数量的成功合入备份", isOn: $automatic)
+                .help("手动固定、失败、待核验和未完成合入的恢复信息始终保留")
+                .accessibilityIdentifier("automatic-storage-cleanup")
         }
+        .disabled(busy)
         .onChange(of: keepCount) { _, _ in cleanupPlan = nil; compactPlan = nil }
         .onChange(of: automatic) { _, _ in cleanupPlan = nil; compactPlan = nil }
     }
 
     private func backups(_ entries: [StorageRecoveryBackup]) -> some View {
-        GroupBox("合入前恢复备份") {
+        Card {
+            HStack(spacing: 10) {
+                ToneIconBadge(systemImage: "clock.arrow.circlepath", tone: .override, size: 26)
+                Text("合入前恢复备份").font(.headline)
+                StatusCapsule(Pill("\(entries.count) 份", .neutral))
+                Spacer()
+            }
             if entries.isEmpty {
-                Text("尚无合入前备份。").font(.caption).foregroundStyle(.secondary).padding(8)
+                Text("尚无合入前备份").font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(entries) { backup in
-                            HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, backup in
+                            HStack(alignment: .center, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(backup.repositoryName) · \(backup.branch)").font(.subheadline.weight(.medium))
-                                    Text(backup.created, format: .dateTime.year().month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
-                                    Text(backup.reason).font(.caption).foregroundStyle(backup.canCleanup ? .orange : .secondary)
+                                    HStack(spacing: 7) {
+                                        Text(backup.repositoryName).font(.callout.weight(.medium))
+                                        BranchChip(name: backup.branch)
+                                        StatusCapsule(Pill(backup.reason, backup.canCleanup ? .warning : .neutral))
+                                    }
+                                    Text(backup.created, format: .dateTime.year().month().day().hour().minute())
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(storageSize(backup.bytes)).font(.caption).monospacedDigit()
+                                Text(storageSize(backup.bytes))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                                 Toggle("固定", isOn: Binding(get: { backup.pinned }, set: { value in
                                     let id = backup.id
                                     run("更新备份固定状态") {
@@ -426,107 +702,137 @@ struct StorageSettings: View {
                                         try await reload()
                                     }
                                 }))
-                                .toggleStyle(.checkbox).disabled(busy || !backup.bundlePresent)
+                                .toggleStyle(.checkbox)
+                                .disabled(busy || !backup.bundlePresent)
                                 .accessibilityIdentifier("pin-backup-\(backup.id.uuidString)")
                             }
-                            Divider()
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            if index < entries.count - 1 { Divider().padding(.horizontal, 10) }
                         }
                     }
-                    .padding(8)
                 }
-                .frame(maxHeight: 210)
+                .frame(maxHeight: 200)
+                .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
                 .accessibilityIdentifier("recovery-backup-list")
             }
         }
     }
 
     private var maintenance: some View {
-        GroupBox("按计划清理与压缩") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button("预览可清理内容") {
-                        run("检查清理范围") {
-                            let plan = try await engine.prepareStorageCleanup()
-                            cleanupPlan = plan; selectedItems = Set(plan.items.map(\.id)); compactPlan = nil
-                        }
-                    }
-                    .accessibilityIdentifier("prepare-storage-cleanup")
-                    Button("检查对象库压缩") {
-                        run("核对精确映射与对象") { compactPlan = try await engine.prepareStorageCompaction(); cleanupPlan = nil }
-                    }
-                    .accessibilityIdentifier("prepare-storage-compaction")
-                    if policyChanged { Text("先保存上面的保留策略。").font(.caption).foregroundStyle(.secondary) }
+        Card {
+            HStack(spacing: 10) {
+                ToneIconBadge(systemImage: "sparkles", tone: .warning, size: 26)
+                Text("按计划清理与压缩").font(.headline)
+                Spacer()
+                if policyChanged {
+                    StatusCapsule(Pill("请先保存保留策略", .warning))
                 }
-                .disabled(busy || policyChanged)
-                if let plan = cleanupPlan { cleanup(plan) }
-                if let plan = compactPlan {
-                    Text("已核对 \(plan.stores.count) 个隔离对象库、\(plan.protectedCommits) 个精确提交。压缩保留全部版本及不可达对象，完成后再核验 tree 和 parents；释放空间以实际结果为准。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("确认压缩已核对的对象库") {
-                        let sink = app.tasks.progressSink
-                        run("压缩并核验隔离对象库") {
-                            let result = try await engine.executeStorageCompaction(plan, progress: sink)
-                            compactPlan = nil
-                            try await reload()
-                            let state = result.state == "succeeded" ? "完成" : "已停止"
-                            status = result.freedBytes >= 0 ? "压缩\(state) · 净释放约 \(storageSize(result.freedBytes))。\n\(result.detail)"
-                                : "压缩\(state) · 对象已保留，磁盘增加约 \(storageSize(-result.freedBytes))。\n\(result.detail)"
-                        }
-                    }
-                    .disabled(busy || plan.stores.isEmpty)
-                    .accessibilityIdentifier("execute-storage-compaction")
-                }
-                Text("清理前会再次检查固定状态、任务及文件内容。源文件夹、所有规则版本、map/checkpoint 和远端均不属于清理范围。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .padding(8)
+            HStack(spacing: 8) {
+                Button("预览可清理内容") {
+                    run("检查清理范围") {
+                        let plan = try await engine.prepareStorageCleanup()
+                        cleanupPlan = plan; selectedItems = Set(plan.items.map(\.id)); compactPlan = nil
+                    }
+                }
+                .accessibilityIdentifier("prepare-storage-cleanup")
+                Button("检查对象库压缩") {
+                    run("核对精确映射与对象") { compactPlan = try await engine.prepareStorageCompaction(); cleanupPlan = nil }
+                }
+                .accessibilityIdentifier("prepare-storage-compaction")
+            }
+            .disabled(busy || policyChanged)
+
+            if let plan = cleanupPlan { cleanup(plan) }
+            if let plan = compactPlan {
+                Card(tone: .subtle, padding: 11) {
+                    HStack(spacing: 8) {
+                        StatusCapsule(Pill("\(plan.stores.count) 个隔离对象库", .incoming))
+                        StatusCapsule(Pill("\(plan.protectedCommits) 个精确提交已受保护", .success), icon: "checkmark.shield")
+                        Spacer()
+                        Button("确认压缩对象库") {
+                            let sink = app.tasks.progressSink
+                            run("压缩并核验隔离对象库") {
+                                let result = try await engine.executeStorageCompaction(plan, progress: sink)
+                                compactPlan = nil
+                                try await reload()
+                                let state = result.state == "succeeded" ? "完成" : "已停止"
+                                status = result.freedBytes >= 0 ? "压缩\(state) · 净释放约 \(storageSize(result.freedBytes))\n\(result.detail)"
+                                    : "压缩\(state) · 对象已保留，磁盘增加约 \(storageSize(-result.freedBytes))\n\(result.detail)"
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(busy || plan.stores.isEmpty)
+                        .accessibilityIdentifier("execute-storage-compaction")
+                    }
+                }
+            }
         }
     }
 
     @ViewBuilder private func cleanup(_ plan: StorageCleanupPlan) -> some View {
         if plan.items.isEmpty {
-            Text("没有符合当前保留策略的可清理内容。").font(.caption).foregroundStyle(.secondary)
+            StatusCapsule(Pill("当前没有可清理内容", .success), icon: "checkmark")
         } else {
-            Text("清理后，下面这些日期的合入前恢复文件或已合入的隔离副本将被释放。对应恢复记录仍保留，已释放的合入前文件无法再从该记录恢复。")
-                .font(.caption).foregroundStyle(.orange)
-            ForEach(plan.items) { item in
-                Toggle(isOn: Binding(get: { selectedItems.contains(item.id) },
-                                     set: { if $0 { selectedItems.insert(item.id) } else { selectedItems.remove(item.id) } })) {
-                    HStack {
-                        Text(item.label)
-                        Text(item.created, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(storageSize(item.bytes)).monospacedDigit()
+            Card(tone: .warning, padding: 11) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(plan.items) { item in
+                        Toggle(isOn: Binding(get: { selectedItems.contains(item.id) },
+                                             set: { if $0 { selectedItems.insert(item.id) } else { selectedItems.remove(item.id) } })) {
+                            HStack(spacing: 8) {
+                                Text(item.label).font(.callout)
+                                Text(item.created, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(storageSize(item.bytes)).font(.caption.monospacedDigit())
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        .disabled(busy)
+                        .accessibilityIdentifier("cleanup-item-\(item.id)")
                     }
                 }
-                .toggleStyle(.checkbox).font(.caption).disabled(busy)
-                .accessibilityIdentifier("cleanup-item-\(item.id)")
-            }
-            let bytes = plan.items.filter { selectedItems.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
-            Button("确认清理所选内容 · 释放约 \(storageSize(bytes))") {
-                let selected = selectedItems, sink = app.tasks.progressSink
-                run("释放已确认的恢复文件") {
-                    let result = try await engine.executeStorageCleanup(plan, selectedIDs: selected, progress: sink)
-                    cleanupPlan = nil
-                    try await reload()
-                    status = "\(result.state == "succeeded" ? "清理完成" : "清理已停止") · 已释放约 \(storageSize(result.freedBytes))。\n\(result.detail)"
+                let bytes = plan.items.filter { selectedItems.contains($0.id) }.reduce(Int64(0)) { $0 + $1.bytes }
+                HStack {
+                    ShieldNote("仅释放选中的旧恢复文件")
+                    Spacer()
+                    Button("确认清理 · 约 \(storageSize(bytes))") {
+                        let selected = selectedItems, sink = app.tasks.progressSink
+                        run("释放已确认的恢复文件") {
+                            let result = try await engine.executeStorageCleanup(plan, selectedIDs: selected, progress: sink)
+                            cleanupPlan = nil
+                            try await reload()
+                            status = "\(result.state == "succeeded" ? "清理完成" : "清理已停止") · 已释放约 \(storageSize(result.freedBytes))\n\(result.detail)"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(busy || selectedItems.isEmpty)
+                    .accessibilityIdentifier("execute-storage-cleanup")
                 }
             }
-            .buttonStyle(.borderedProminent).disabled(busy || selectedItems.isEmpty)
-            .accessibilityIdentifier("execute-storage-cleanup")
         }
     }
 
     private var history: some View {
-        DisclosureGroup("最近空间管理结果") {
-            ForEach(receipts.prefix(3)) { result in
-                Text("\(result.created.formatted()) · 清理 \(result.completedItems.count)/\(result.items.count) 项 · \(storageSize(result.freedBytes)) · \(result.detail)")
-                    .font(.caption).textSelection(.enabled)
+        Card(tone: .subtle) {
+            DisclosureGroup("最近空间管理结果") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(receipts.prefix(3)) { result in
+                        Text("\(result.created.formatted()) · 清理 \(result.completedItems.count)/\(result.items.count) 项 · \(storageSize(result.freedBytes)) · \(result.detail)")
+                            .font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    ForEach(compactions.prefix(3)) { result in
+                        Text("\(result.created.formatted()) · 压缩 \(result.completedStores.count) 个对象库 · \(result.detail)")
+                            .font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                .padding(.top, 6)
             }
-            ForEach(compactions.prefix(3)) { result in
-                Text("\(result.created.formatted()) · 压缩 \(result.completedStores.count) 个对象库 · \(result.detail)")
-                    .font(.caption).textSelection(.enabled)
-            }
+            .font(.callout.weight(.medium))
         }
     }
 

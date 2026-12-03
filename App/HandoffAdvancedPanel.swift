@@ -6,6 +6,7 @@ import GitBridgeWorkflow
 /// Edits go back into the settings form; nothing is saved until the form is saved.
 struct HandoffAdvancedPanel: View {
     @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @Environment(\.dismiss) private var dismiss
     let form: HandoffSettingsForm
     let repositoryID: UUID
@@ -24,6 +25,9 @@ struct HandoffAdvancedPanel: View {
     @State private var exportCoAuthors = TransformDraft(coAuthors: .preserve)
     @State private var importCoAuthors = TransformDraft(coAuthors: .preserve)
     @State private var restore: RestoreMode?
+    @State private var importAuthor = TransformDraft(.preserve)
+    @State private var importCommitter = TransformDraft(.preserve)
+    @State private var importCommitterSame = true
     @State private var error: String?
     @State private var scanning = false
     @State private var loaded = false
@@ -32,6 +36,12 @@ struct HandoffAdvancedPanel: View {
     private var row: HandoffRow? { index.map { form.rows[$0] } }
     private var peerName: String { form.peer?.name ?? "另一台电脑" }
     private var defaults: HandoffSettings? { form.defaults?.settings }
+    private var availablePresets: [IdentityPreset] { presets.merged(with: form.peer?.extraIdentities ?? []) }
+
+    private var localIdentityPreview: String? {
+        guard let author = row?.repository.localAuthor else { return nil }
+        return author.display
+    }
 
     private var effectiveURL: String? {
         if urlFollows {
@@ -47,6 +57,13 @@ struct HandoffAdvancedPanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    exportRules
+                    restoreRules
+                    Card {
+                        Text("协作者署名").font(.headline)
+                        TransformEditor(title: "推送时", draft: $exportCoAuthors, identifier: "export-coauthor", isCoAuthor: true)
+                        TransformEditor(title: "取回时", draft: $importCoAuthors, identifier: "import-coauthor", isImport: true, isCoAuthor: true)
+                    }
                     branches
                     if !ignored.isEmpty { ignoredBranches }
                     Card {
@@ -81,16 +98,6 @@ struct HandoffAdvancedPanel: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                    exportRules
-                    Card {
-                        Text("协作者署名").font(.headline)
-                        TransformEditor(title: "推送时", draft: $exportCoAuthors, identifier: "export-coauthor", isCoAuthor: true)
-                        TransformEditor(title: "取回时", draft: $importCoAuthors, identifier: "import-coauthor", isImport: true, isCoAuthor: true)
-                    }
-                    Card {
-                        Text("取回时还原为").font(.headline)
-                        RestorePicker(selection: $restore, includeFollow: true, includeReverse: true, identifier: "advanced-restore")
                     }
                 }
                 .padding(20)
@@ -184,6 +191,38 @@ struct HandoffAdvancedPanel: View {
         }
     }
 
+    private var restoreRules: some View {
+        let isExplicit: Bool = { if case .explicit? = restore { return true } else { return false } }()
+        return Card {
+            HStack(spacing: 8) {
+                Text("取回时的身份").font(.headline)
+                if restore == nil, let defaultRestore = defaults?.restore {
+                    StatusCapsule(Pill(Presentation.restore(defaultRestore), .neutral))
+                } else if restore != nil {
+                    StatusCapsule(Pill("单独设置", .override))
+                }
+                Spacer()
+            }
+            RestorePicker(
+                selection: $restore,
+                includeFollow: true,
+                includeReverse: true,
+                includeExplicit: true,
+                presets: availablePresets,
+                localIdentityPreview: localIdentityPreview,
+                showMissingLocalHint: true,
+                identifier: "advanced-restore"
+            )
+            if isExplicit {
+                TransformEditor(title: "取回 Author", draft: $importAuthor, identifier: "import-author", isImport: true)
+                Toggle("提交者同规则", isOn: $importCommitterSame)
+                if !importCommitterSame {
+                    TransformEditor(title: "取回 Committer", draft: $importCommitter, identifier: "import-committer", isImport: true)
+                }
+            }
+        }
+    }
+
     private func load() {
         guard !loaded, let row, let defaults else { return }
         loaded = true
@@ -204,6 +243,15 @@ struct HandoffAdvancedPanel: View {
         exportCoAuthors = TransformDraft(coAuthors: export.coAuthors)
         importCoAuthors = TransformDraft(coAuthors: draft.importCoAuthors)
         restore = draft.restore
+        if case .explicit(let importA, let importC)? = draft.restore {
+            importAuthor = TransformDraft(importA)
+            importCommitter = TransformDraft(importC)
+            importCommitterSame = importA == importC
+        } else {
+            importAuthor = TransformDraft(.preserve)
+            importCommitter = TransformDraft(.preserve)
+            importCommitterSame = true
+        }
         includeCandidates()
         if app.library.inspections[repositoryID] == nil {
             Task { try? await app.library.inspect(repositoryID); includeCandidates() }
@@ -251,7 +299,17 @@ struct HandoffAdvancedPanel: View {
                 draft.exportRules = HandoffExportRules(author: authorRule, committer: committerRule, coAuthors: coAuthors)
             }
             draft.importCoAuthors = try importCoAuthors.coAuthorValue()
-            draft.restore = restore
+            switch restore {
+            case .identity(let identity)?:
+                try identity.validate()
+                draft.restore = .identity(identity)
+            case .explicit?:
+                let importAuthorRule = try importAuthor.value()
+                let importCommitterRule = importCommitterSame ? importAuthorRule : try importCommitter.value()
+                draft.restore = .explicit(author: importAuthorRule, committer: importCommitterRule)
+            default:
+                draft.restore = restore
+            }
             form.rows[index].draft = draft
             dismiss()
         } catch {

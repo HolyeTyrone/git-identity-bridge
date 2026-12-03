@@ -239,7 +239,21 @@ struct SSHKeyPicker: View {
                         }
                     }
                     .popover(isPresented: $pickerOpen, arrowEdge: .bottom) {
-                        keyListPopover
+                        SSHKeyCandidatePopover(
+                            candidates: candidates,
+                            selectedPath: profile.keyPath,
+                            selectedFingerprint: profile.publicFingerprint,
+                            matchEmail: matchEmail,
+                            accepted: accepted,
+                            onSelect: { candidate in
+                                pickerOpen = false
+                                choose(candidate)
+                            },
+                            onPickFile: {
+                                pickerOpen = false
+                                pickPublicKey()
+                            }
+                        )
                     }
                     .accessibilityIdentifier("\(identifier)-key")
 
@@ -267,12 +281,53 @@ struct SSHKeyPicker: View {
         }
     }
 
-    private var keyListPopover: some View {
+    private func choose(_ candidate: SSHCandidate) {
+        if let path = candidate.keyPath {
+            profile.keyPath = path; profile.publicFingerprint = candidate.fingerprint
+            return
+        }
+        Task {
+            do {
+                let materialized = try await engine.ssh.materializeAgentPublicKey(fingerprint: candidate.fingerprint)
+                profile.keyPath = materialized.keyPath; profile.publicFingerprint = materialized.fingerprint
+            } catch { self.error = Redactor.clean(error.localizedDescription) }
+        }
+    }
+
+    private func pickPublicKey() {
+        guard let url = AppActions.chooseFile(title: "选择公钥 .pub") else { return }
+        Task {
+            do {
+                let candidate = try await engine.ssh.publicCandidate(path: url.path)
+                profile.keyPath = candidate.keyPath ?? url.path; profile.publicFingerprint = candidate.fingerprint
+            } catch { self.error = Redactor.clean(error.localizedDescription) }
+        }
+    }
+}
+
+/// Reusable structured popover listing deduplicated local & ssh-agent public keys.
+struct SSHKeyCandidatePopover: View {
+    let candidates: [SSHCandidate]
+    var selectedPath: String?
+    var selectedFingerprint: String?
+    var matchEmail: String = ""
+    var accepted: [String] = []
+    var allowClear = false
+    let onSelect: (SSHCandidate) -> Void
+    var onClear: (() -> Void)? = nil
+    let onPickFile: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("本机 SSH 公钥").font(.headline)
                 Spacer()
-                Button("选择公钥文件…") { pickerOpen = false; pickPublicKey() }
+                if allowClear, selectedPath != nil || selectedFingerprint != nil, let onClear {
+                    Button("清除关联", action: onClear)
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+                Button("选择公钥文件…", action: onPickFile)
                     .buttonStyle(.link)
                     .font(.caption)
             }
@@ -300,14 +355,13 @@ struct SSHKeyPicker: View {
     }
 
     private func keyRow(_ candidate: SSHCandidate) -> some View {
-        let isSelected = profile.publicFingerprint == candidate.fingerprint
-            || (profile.keyPath != nil && (profile.keyPath == candidate.keyPath || profile.keyPath == candidate.publicPath))
+        let isSelected = (selectedFingerprint != nil && selectedFingerprint == candidate.fingerprint)
+            || (selectedPath != nil && (selectedPath == candidate.keyPath || selectedPath == candidate.publicPath))
         let isMatched = candidate.matches(email: matchEmail)
         let isAccepted = accepted.contains(candidate.fingerprint)
 
         return Button {
-            pickerOpen = false
-            choose(candidate)
+            onSelect(candidate)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "key")
@@ -348,29 +402,6 @@ struct SSHKeyPicker: View {
         }
         .buttonStyle(.plain)
     }
-
-    private func choose(_ candidate: SSHCandidate) {
-        if let path = candidate.keyPath {
-            profile.keyPath = path; profile.publicFingerprint = candidate.fingerprint
-            return
-        }
-        Task {
-            do {
-                let materialized = try await engine.ssh.materializeAgentPublicKey(fingerprint: candidate.fingerprint)
-                profile.keyPath = materialized.keyPath; profile.publicFingerprint = materialized.fingerprint
-            } catch { self.error = Redactor.clean(error.localizedDescription) }
-        }
-    }
-
-    private func pickPublicKey() {
-        guard let url = AppActions.chooseFile(title: "选择公钥 .pub") else { return }
-        Task {
-            do {
-                let candidate = try await engine.ssh.publicCandidate(path: url.path)
-                profile.keyPath = candidate.keyPath ?? url.path; profile.publicFingerprint = candidate.fingerprint
-            } catch { self.error = Redactor.clean(error.localizedDescription) }
-        }
-    }
 }
 
 /// How received commits get their identity back. Stored as a mode, not as the expanded identity.
@@ -378,9 +409,18 @@ struct RestorePicker: View {
     @Binding var selection: RestoreMode?
     var includeFollow = false
     var includeReverse = false
+    var includeExplicit = false
+    var presets: [IdentityPreset] = []
+    var localIdentityPreview: String? = nil
+    var showMissingLocalHint = false
     var identifier: String
 
     private enum Choice: Hashable { case follow, localDefault, reverse, preserve, identity, explicit }
+
+    private var isExplicit: Bool {
+        if case .explicit? = selection { return true }
+        return false
+    }
 
     private var choice: Binding<Choice> {
         Binding(get: {
@@ -399,25 +439,45 @@ struct RestorePicker: View {
             case .reverse: selection = .reverseMapping
             case .preserve: selection = .preserve
             case .identity: if case .identity? = selection {} else { selection = .identity(Identity(name: "", email: "")) }
-            case .explicit: break
+            case .explicit:
+                if case .explicit? = selection {} else { selection = .explicit(author: .preserve, committer: .preserve) }
             }
         })
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("取回时还原为", selection: choice) {
-                if includeFollow { Text("跟随默认").tag(Choice.follow) }
-                Text("本机默认身份").tag(Choice.localDefault)
-                if includeReverse { Text("按映射反向").tag(Choice.reverse) }
-                Text("保留原样").tag(Choice.preserve)
-                Text("指定身份").tag(Choice.identity)
-                if case .explicit? = selection { Text("单独设置").tag(Choice.explicit) }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Picker("取回时还原为", selection: choice) {
+                    if includeFollow { Text("跟随默认").tag(Choice.follow) }
+                    Text("本机默认身份").tag(Choice.localDefault)
+                    if includeReverse { Text("按映射反向").tag(Choice.reverse) }
+                    Text("保留原样").tag(Choice.preserve)
+                    Text("指定身份").tag(Choice.identity)
+                    if includeExplicit || isExplicit { Text("自定义规则").tag(Choice.explicit) }
+                }
+                .labelsHidden().fixedSize()
+                .accessibilityIdentifier(identifier)
+
+                if selection == .localDefault {
+                    if let preview = localIdentityPreview, !preview.isEmpty {
+                        Text(preview)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    } else if showMissingLocalHint {
+                        StatusCapsule(Pill("未设置本机身份", .warning))
+                    }
+                }
             }
-            .labelsHidden().fixedSize()
-            .accessibilityIdentifier(identifier)
             if case .identity(let identity)? = selection {
-                IdentityFields(identity: Binding(get: { identity }, set: { selection = .identity($0) }), identifier: "\(identifier)-identity")
+                IdentityFields(
+                    identity: Binding(get: { identity }, set: { selection = .identity($0) }),
+                    identifier: "\(identifier)-identity",
+                    presets: presets
+                )
             }
         }
     }
@@ -439,6 +499,7 @@ struct AddPeerSheet: View {
     @State private var author = Identity(name: "", email: "")
     @State private var committerSame = true
     @State private var committer = Identity(name: "", email: "")
+    @State private var restore: RestoreMode = .localDefault
     @State private var template = ""
     @State private var ssh = SSHProfile()
     @State private var error: String?
@@ -453,6 +514,14 @@ struct AddPeerSheet: View {
                     GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "peer-author", presets: presets.saved) }
                     GridRow { Text(""); Toggle("提交者同作者", isOn: $committerSame).accessibilityIdentifier("peer-committer-same") }
                     if !committerSame { GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "peer-committer", presets: presets.saved) } }
+                    GridRow(alignment: .top) {
+                        Text("取回时还原为").padding(.top, 4)
+                        RestorePicker(
+                            selection: Binding(get: { restore }, set: { restore = $0 ?? .localDefault }),
+                            presets: presets.saved,
+                            identifier: "peer-restore"
+                        )
+                    }
                     GridRow {
                         Text("地址模板")
                         VStack(alignment: .leading, spacing: 4) {
@@ -485,7 +554,7 @@ struct AddPeerSheet: View {
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(.bar)
         }
-        .frame(width: 600)
+        .frame(width: 620)
     }
 
     private var sample: String? {
@@ -494,7 +563,7 @@ struct AddPeerSheet: View {
 
     private func save() {
         let peer = PeerProfile(name: name.trimmingCharacters(in: .whitespaces),
-                               initial: HandoffSettings(author: author, committer: committerSame ? nil : committer, restore: .localDefault,
+                               initial: HandoffSettings(author: author, committer: committerSame ? nil : committer, restore: restore,
                                                         urlTemplate: Presentation.storedTemplate(template.trimmingCharacters(in: .whitespaces)), ssh: ssh))
         do { try peer.validate() } catch { self.error = Redactor.clean(error.localizedDescription); return }
         if app.library.peers.contains(where: { $0.name == peer.name }) { error = "已有同名电脑"; return }
@@ -601,18 +670,26 @@ struct PeerPage: View {
 
     private func form(_ peer: Binding<PeerProfile>) -> some View {
         let sample = HandoffSettings(author: peer.wrappedValue.initial.author, urlTemplate: Presentation.storedTemplate(template)).expandURL(repositoryName: "repo")
+        let allPresets = presets.merged(with: peer.wrappedValue.extraIdentities)
         return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
             GridRow { Text("名称"); TextField("名称", text: peer.name).textFieldStyle(.roundedBorder).accessibilityIdentifier("peer-name") }
-            GridRow { Text("默认作者"); IdentityFields(identity: peer.initial.author, identifier: "peer-author", presets: presets.saved) }
+            GridRow { Text("默认作者"); IdentityFields(identity: peer.initial.author, identifier: "peer-author", presets: allPresets) }
             GridRow { Text(""); Toggle("提交者同作者", isOn: $committerSame).accessibilityIdentifier("peer-committer-same") }
             if !committerSame {
                 GridRow {
                     Text("提交者")
                     IdentityFields(identity: Binding(get: { peer.wrappedValue.initial.committer ?? peer.wrappedValue.initial.author },
-                                                     set: { peer.wrappedValue.initial.committer = $0 }), identifier: "peer-committer", presets: presets.saved)
+                                                     set: { peer.wrappedValue.initial.committer = $0 }), identifier: "peer-committer", presets: allPresets)
                 }
             }
-            GridRow { Text("取回时还原为"); RestorePicker(selection: Binding(get: { peer.wrappedValue.initial.restore }, set: { peer.wrappedValue.initial.restore = $0 ?? .localDefault }), identifier: "peer-restore") }
+            GridRow(alignment: .top) {
+                Text("取回时还原为").padding(.top, 4)
+                RestorePicker(
+                    selection: Binding(get: { peer.wrappedValue.initial.restore }, set: { peer.wrappedValue.initial.restore = $0 ?? .localDefault }),
+                    presets: allPresets,
+                    identifier: "peer-restore"
+                )
+            }
             GridRow {
                 Text("地址模板")
                 VStack(alignment: .leading, spacing: 4) {
@@ -770,10 +847,19 @@ struct HostTrustSheet: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("核对主机指纹 · \(plan.host):\(plan.port)").font(.title3.weight(.semibold))
-            ForEach(plan.fingerprints, id: \.self) { Text($0).font(.body.monospaced()).textSelection(.enabled) }
-            ErrorLine(text: error)
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "核对主机指纹", systemImage: "checkmark.shield", tone: .incoming, scopePill: "\(plan.host):\(plan.port)")
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Card(tone: .subtle, padding: 12) {
+                    ForEach(plan.fingerprints, id: \.self) {
+                        Text($0).font(.callout.monospaced()).textSelection(.enabled)
+                    }
+                }
+                ErrorLine(text: error)
+            }
+            .padding(20)
+            Divider()
             HStack {
                 ShieldNote("确认指纹一致后再信任")
                 Spacer()
@@ -785,8 +871,9 @@ struct HostTrustSheet: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("host-trust")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 520)
+        .frame(width: 560)
     }
 }

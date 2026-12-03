@@ -28,47 +28,60 @@ struct ProjectSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(projectID == nil ? "新建项目" : "编辑项目").font(.title3.weight(.semibold))
-            TextField("项目名称", text: $name).textFieldStyle(.roundedBorder).accessibilityIdentifier("project-name")
-            List {
-                ForEach(candidates) { repository in
-                    Toggle(isOn: Binding(get: { included.contains(repository.id) }, set: { if $0 { included.insert(repository.id) } else { included.remove(repository.id) } })) {
-                        HStack {
-                            Text(repository.name)
-                            if let other = app.library.memberships[repository.id], other != projectID,
-                               let project = app.library.projects.first(where: { $0.id == other }) {
-                                Text(project.name).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: projectID == nil ? "新建项目" : "编辑项目", systemImage: "square.3.layers.3d", tone: .incoming)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("项目名称", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("project-name")
+                List {
+                    ForEach(candidates) { repository in
+                        Toggle(isOn: Binding(get: { included.contains(repository.id) }, set: { if $0 { included.insert(repository.id) } else { included.remove(repository.id) } })) {
+                            HStack(spacing: 8) {
+                                Text(repository.name)
+                                if let other = app.library.memberships[repository.id], other != projectID,
+                                   let project = app.library.projects.first(where: { $0.id == other }) {
+                                    StatusCapsule(Pill(project.name, .neutral))
+                                }
                             }
                         }
+                        .toggleStyle(.checkbox)
+                        .accessibilityIdentifier("project-include-\(repository.name)")
                     }
-                    .toggleStyle(.checkbox)
-                    .accessibilityIdentifier("project-include-\(repository.name)")
-                }
-                ForEach(folders) { folder in
-                    HStack {
-                        Image(systemName: folder.usable ? "folder.badge.plus" : "exclamationmark.triangle").foregroundStyle(folder.usable ? Color.secondary : .orange)
-                        Text(folder.url.lastPathComponent)
-                        Spacer()
-                        Text(folder.detail).foregroundStyle(.secondary)
+                    ForEach(folders) { folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: folder.usable ? "folder.badge.plus" : "exclamationmark.triangle")
+                                .foregroundStyle(folder.usable ? Color.blue : .orange)
+                            Text(folder.url.lastPathComponent)
+                            Spacer()
+                            StatusCapsule(Pill(folder.detail, folder.usable ? .neutral : .warning))
+                        }
                     }
                 }
+                .frame(minHeight: 220)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75))
+                .dropDestination(for: URL.self) { urls, _ in check(urls.filter(\.hasDirectoryPath)); return true }
+                ErrorLine(text: error)
             }
-            .frame(minHeight: 220)
-            .dropDestination(for: URL.self) { urls, _ in check(urls.filter(\.hasDirectoryPath)); return true }
-            ErrorLine(text: error)
+            .padding(20)
+            Divider()
             HStack {
-                Button("添加文件夹…") { check(AppActions.chooseFolders()) }.accessibilityIdentifier("project-add-folders")
+                Button("添加文件夹…") { check(AppActions.chooseFolders()) }
+                    .accessibilityIdentifier("project-add-folders")
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(projectID == nil ? "创建" : "保存") { save() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || app.tasks.isBusy)
                     .accessibilityIdentifier("project-save")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 540)
+        .frame(width: 560)
         .onAppear(perform: load)
     }
 

@@ -16,14 +16,24 @@ struct RemoteEditSheet: View {
     @State private var working = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(plan == nil ? "修改源仓库远端" : "确认修改 \(remoteName)").font(.title3.weight(.semibold))
-            if let plan { review(plan) } else { editor }
-            ErrorLine(text: error)
-            ShieldNote("只改 remote.\(remoteName) 的 url / pushurl；提交、工作区和其他配置不变")
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(
+                title: plan == nil ? "修改源仓库远端" : "确认修改远端",
+                systemImage: "arrow.left.arrow.right",
+                tone: plan == nil ? .incoming : .warning,
+                scopePill: remoteName
+            )
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                if let plan { review(plan) } else { editor }
+                ErrorLine(text: error)
+            }
+            .padding(20)
+            Divider()
             HStack {
-                if plan != nil { Button("上一步") { plan = nil }.disabled(working) }
+                ShieldNote("仅修改 remote.\(remoteName) 地址配置")
                 Spacer()
+                if plan != nil { Button("上一步") { plan = nil }.disabled(working) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 if let plan {
                     Button("应用") { apply(plan) }
@@ -33,13 +43,15 @@ struct RemoteEditSheet: View {
                 } else {
                     Button("下一步") { prepare() }
                         .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
                         .disabled(working || cleaned(fetchURLs).isEmpty)
                         .accessibilityIdentifier("remote-review")
                 }
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 660)
+        .frame(width: 680)
         .onAppear { select(remotes.first?.name ?? "origin") }
     }
 

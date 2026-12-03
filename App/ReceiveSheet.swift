@@ -284,8 +284,10 @@ struct ReceiveItemCard: View {
                 let restore = Presentation.restoreSummary(plan.restore)
                 HStack(spacing: 14) {
                     HStack(spacing: 6) {
-                        Image(systemName: "person").foregroundStyle(.secondary).font(.caption)
-                        Text(restore.short).font(.callout).help(restore.full)
+                        Label("取回身份", systemImage: "person")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(restore.short).font(.callout.weight(.medium)).help(restore.full)
                         Button("修改", action: onRestore)
                             .buttonStyle(.link)
                             .font(.callout)
@@ -441,36 +443,99 @@ struct ReceiveItemCard: View {
 /// How this repository's received commits are restored; saving re-checks only this repository.
 struct RestorePanel: View {
     @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @Environment(\.dismiss) private var dismiss
     let flow: ReceiveFlow
     let repositoryID: UUID
     @State private var restore: RestoreMode?
+    @State private var importAuthor = TransformDraft(.preserve)
+    @State private var importCommitter = TransformDraft(.preserve)
+    @State private var importCommitterSame = true
+    @State private var error: String?
     @State private var loaded = false
 
+    private var repository: RepositoryRecord? { app.library.repositories.first { $0.id == repositoryID } }
+    private var peer: PeerProfile? { app.library.peers.first { $0.id == flow.peerID } }
+    private var availablePresets: [IdentityPreset] { presets.merged(with: peer?.extraIdentities ?? []) }
+    private var isExplicit: Bool { if case .explicit? = restore { true } else { false } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("取回时还原为").font(.title3.weight(.semibold))
-            Text(app.library.repositories.first { $0.id == repositoryID }?.name ?? "").foregroundStyle(.secondary)
-            RestorePicker(selection: $restore, includeFollow: true, identifier: "receive-restore-mode")
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "取回身份", systemImage: "person.crop.circle", tone: .incoming, scopePill: repository?.name)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Card {
+                        Text("取回时还原为").font(.headline)
+                        RestorePicker(
+                            selection: $restore,
+                            includeFollow: true,
+                            includeReverse: true,
+                            includeExplicit: true,
+                            presets: availablePresets,
+                            localIdentityPreview: repository?.localAuthor?.display,
+                            showMissingLocalHint: true,
+                            identifier: "receive-restore-mode"
+                        )
+                        if isExplicit {
+                            TransformEditor(title: "取回 Author", draft: $importAuthor, identifier: "receive-import-author", isImport: true)
+                            Toggle("提交者同规则", isOn: $importCommitterSame)
+                            if !importCommitterSame {
+                                TransformEditor(title: "取回 Committer", draft: $importCommitter, identifier: "receive-import-committer", isImport: true)
+                            }
+                        }
+                    }
+                    ErrorLine(text: error)
+                }
+                .padding(20)
+            }
+            Divider()
             HStack {
+                ShieldNote("仅影响新取回的提交")
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存并重新检查") {
-                    let mode = restore
-                    dismiss()
-                    Task { await flow.changeRestore(repositoryID, to: mode) }
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .disabled(!loaded)
-                .accessibilityIdentifier("receive-restore-save")
+                Button("保存并重新检查") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!loaded)
+                    .accessibilityIdentifier("receive-restore-save")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 520)
+        .frame(width: isExplicit ? 680 : 560, height: isExplicit ? 560 : 320)
         .task {
-            if let draft = try? await app.engine.handoffDraft(repositoryID: repositoryID, peerID: flow.peerID) { restore = draft.restore }
+            if let draft = try? await app.engine.handoffDraft(repositoryID: repositoryID, peerID: flow.peerID) {
+                restore = draft.restore
+                if case .explicit(let importA, let importC)? = draft.restore {
+                    importAuthor = TransformDraft(importA)
+                    importCommitter = TransformDraft(importC)
+                    importCommitterSame = importA == importC
+                }
+            }
             loaded = true
+        }
+    }
+
+    private func save() {
+        error = nil
+        do {
+            let resolved: RestoreMode?
+            switch restore {
+            case .identity(let identity)?:
+                try identity.validate()
+                resolved = .identity(identity)
+            case .explicit?:
+                let authorRule = try importAuthor.value()
+                let committerRule = importCommitterSame ? authorRule : try importCommitter.value()
+                resolved = .explicit(author: authorRule, committer: committerRule)
+            default:
+                resolved = restore
+            }
+            dismiss()
+            Task { await flow.changeRestore(repositoryID, to: resolved) }
+        } catch {
+            self.error = Redactor.clean(error.localizedDescription)
         }
     }
 }

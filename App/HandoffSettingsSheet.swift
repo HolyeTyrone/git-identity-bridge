@@ -89,7 +89,7 @@ struct HandoffSettingsSheet: View {
             .padding(.horizontal, 20).padding(.vertical, 12)
             .background(.bar)
         }
-        .frame(minWidth: 1000, minHeight: 640)
+        .frame(minWidth: 1060, minHeight: 650)
         .task { await load() }
         .sheet(item: $advanced) { target in HandoffAdvancedPanel(form: form, repositoryID: target.id) }
         .sheet(item: $identityFor) { target in LocalIdentitySheet(form: form, repositoryID: target.id) }
@@ -130,6 +130,14 @@ struct HandoffSettingsSheet: View {
                                    identifier: "defaults-committer", presets: availablePresets)
                 }
             }
+            GridRow(alignment: .top) {
+                Text("取回时还原为").foregroundStyle(.secondary).padding(.top, 4)
+                RestorePicker(
+                    selection: Binding(get: { settings.wrappedValue.restore }, set: { settings.wrappedValue.restore = $0 ?? .localDefault }),
+                    presets: availablePresets,
+                    identifier: "defaults-restore"
+                )
+            }
             GridRow {
                 Text("地址模板").foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -139,9 +147,6 @@ struct HandoffSettingsSheet: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
                         .accessibilityIdentifier("defaults-url-template")
-                    Text("取回还原").foregroundStyle(.secondary)
-                    RestorePicker(selection: Binding(get: { settings.wrappedValue.restore }, set: { settings.wrappedValue.restore = $0 ?? .localDefault }),
-                                  identifier: "defaults-restore")
                 }
             }
             GridRow(alignment: .top) {
@@ -160,13 +165,14 @@ struct HandoffSettingsSheet: View {
     private var rowsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Text("参与").frame(width: 34, alignment: .leading)
-                Text("仓库").frame(width: 130, alignment: .leading)
-                Text("\(peerName) 上的地址").frame(minWidth: 260, maxWidth: .infinity, alignment: .leading)
-                Text("分支").frame(width: 84, alignment: .leading)
-                Text("\(peerName) 上的作者").frame(width: 120, alignment: .leading)
-                Text("认证与连接").frame(width: 156, alignment: .leading)
-                Text("").frame(width: 60)
+                Text("参与").frame(width: 32, alignment: .leading)
+                Text("仓库").frame(width: 120, alignment: .leading)
+                Text("\(peerName) 上的地址").frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+                Text("分支").frame(width: 80, alignment: .leading)
+                Text("\(peerName) 上的作者").frame(width: 108, alignment: .leading)
+                Text("取回身份").frame(width: 108, alignment: .leading)
+                Text("认证与连接").frame(width: 146, alignment: .leading)
+                Text("").frame(width: 58)
             }
             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -192,9 +198,9 @@ struct HandoffSettingsSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Toggle("", isOn: Binding(get: { form.rows[index].draft.participates }, set: { form.rows[index].draft.participates = $0 }))
-                    .labelsHidden().toggleStyle(.checkbox).frame(width: 34, alignment: .leading)
+                    .labelsHidden().toggleStyle(.checkbox).frame(width: 32, alignment: .leading)
                     .accessibilityIdentifier("handoff-participate-\(name)")
-                Text(name).fontWeight(.medium).lineLimit(1).frame(width: 130, alignment: .leading)
+                Text(name).fontWeight(.medium).lineLimit(1).frame(width: 120, alignment: .leading)
                 HStack(spacing: 3) {
                     TextField(form.defaults?.settings.expandURL(repositoryName: name) ?? "地址",
                               text: Binding(get: { form.rows[index].draft.url ?? "" }, set: { form.rows[index].draft.url = $0.isEmpty ? nil : $0 }))
@@ -215,20 +221,31 @@ struct HandoffSettingsSheet: View {
                     } label: { Image(systemName: "chevron.down") }
                     .menuStyle(.borderlessButton).fixedSize()
                 }
-                .frame(minWidth: 260, maxWidth: .infinity)
-                BranchChip(name: branchSummary(row)).frame(width: 84, alignment: .leading)
+                .frame(minWidth: 220, maxWidth: .infinity)
+                BranchChip(name: branchSummary(row)).frame(width: 80, alignment: .leading)
                 Text(authorSummary(row))
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .foregroundStyle(row.draft.exportRules == nil ? Color.primary : Color.purple)
                     .background(row.draft.exportRules == nil ? Color.primary.opacity(0.055) : Color.purple.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .frame(width: 120, alignment: .leading)
+                    .frame(width: 108, alignment: .leading)
+                Button { advanced = AdvancedTarget(id: row.id) } label: {
+                    Text(restoreSummary(row))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .foregroundStyle(row.draft.restore == nil ? Color.primary : Color.purple)
+                        .background(row.draft.restore == nil ? Color.primary.opacity(0.055) : Color.purple.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("点击打开此仓库的高级设置调整取回身份")
+                .frame(width: 108, alignment: .leading)
                 connection(row, url: effectiveURL, ssh: effectiveSSH, isOverridden: row.draft.ssh != nil)
-                    .frame(width: 156, alignment: .leading)
+                    .frame(width: 146, alignment: .leading)
                 Button("高级…") { advanced = AdvancedTarget(id: row.id) }
                     .controlSize(.small)
-                    .frame(width: 60)
+                    .frame(width: 58)
                     .accessibilityIdentifier("handoff-advanced-\(name)")
             }
             if let problem = form.problems[row.id] {
@@ -258,6 +275,18 @@ struct HandoffSettingsSheet: View {
         case .unify(let identity): return identity.name
         case .mapping: return "逐个映射"
         case .preserve: return "保留"
+        }
+    }
+
+    private func restoreSummary(_ row: HandoffRow) -> String {
+        guard row.draft.participates else { return "—" }
+        let effective = row.draft.restore ?? form.defaults?.settings.restore ?? .localDefault
+        switch effective {
+        case .localDefault: return row.repository.localAuthor?.name ?? "本机默认"
+        case .reverseMapping: return "按映射反向"
+        case .preserve: return "保留原样"
+        case .identity(let identity): return identity.name.isEmpty ? "指定身份" : identity.name
+        case .explicit: return "自定义规则"
         }
     }
 
@@ -316,6 +345,7 @@ struct HandoffSettingsSheet: View {
 /// 「设置本机身份」 from a settings row whose restore uses the local identity.
 struct LocalIdentitySheet: View {
     @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @Environment(\.dismiss) private var dismiss
     let form: HandoffSettingsForm
     let repositoryID: UUID
@@ -323,15 +353,23 @@ struct LocalIdentitySheet: View {
     @State private var committer = Identity(name: "", email: "")
     @State private var error: String?
 
+    private var repoName: String { form.rows.first { $0.id == repositoryID }?.repository.name ?? "" }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("本机身份 · \(form.rows.first { $0.id == repositoryID }?.repository.name ?? "")").font(.title3.weight(.semibold))
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "local-author") }
-                GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "local-committer") }
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "本机身份", systemImage: "person", tone: .incoming, scopePill: repoName)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "local-author", presets: presets.saved) }
+                    GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "local-committer", presets: presets.saved) }
+                }
+                ErrorLine(text: error)
             }
-            ErrorLine(text: error)
+            .padding(20)
+            Divider()
             HStack {
+                ShieldNote("不修改仓库 git config")
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {
@@ -347,9 +385,10 @@ struct LocalIdentitySheet: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("local-identity-save")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 520)
+        .frame(width: 540)
         .onAppear {
             let inspection = app.library.inspections[repositoryID]
             author = inspection?.author ?? author
