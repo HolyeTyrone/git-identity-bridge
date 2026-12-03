@@ -71,11 +71,10 @@ final class HandoffReceiveTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(second.items.contains { $0.isNewBranch && $0.remoteRef == "refs/heads/hotfix" })
     }
 
-    /// Two local commits that differ only in author publish to one commit (unified export identity). Donors that
-    /// disagree used to stop every new remote branch with "反向映射歧义"; now one donor wins and the other is skipped.
-    func testConflictingDonorIsSkippedForNewRemoteBranch() async throws {
+    func testAmbiguousNewRemoteBranchRequiresAnExplicitBaseline() async throws {
         let f = try await GitFixture.make()
         let git = f.git(f.source)
+        let common = try await git.oid("HEAD")
         _ = try await git.checked(["switch", "-c", "develop"])
         let tick = f.tick
         let onDevelop = try await f.commit(at: f.source, file: "x.txt", content: "x\n", message: "同一提交", author: Identity(name: "甲", email: "a1@team.test"))
@@ -90,13 +89,83 @@ final class HandoffReceiveTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(publishedMain, publishedDevelop, "两个本机提交发布成同一个提交")
 
         try await f.collaboratorCommit(repos[0], branch: "hotfix", file: "h.txt", content: "h\n")
+        let clone = f.root.appendingPathComponent("B 从共同祖先切分支")
+        _ = try await f.git(f.root).checked(["clone", "--no-local", "--", remote.path, clone.path])
+        let peerGit = f.git(clone)
+        _ = try await peerGit.checked(["switch", "-c", "older", "origin/main^"])
+        _ = try await f.commit(at: clone, file: "older.txt", content: "older\n", author: f.bAuthor, committer: f.bAuthor)
+        _ = try await peerGit.checked(["push", "--", remote.path, "HEAD:refs/heads/older"])
+
+        let before = try await f.sourceFingerprint()
         let batch = try await receive(f, project, peer)
         let hotfix = try XCTUnwrap(batch.items.first { $0.remoteRef == "refs/heads/hotfix" })
-        XCTAssertNil(hotfix.failure)
-        let results = try await applyAll(f, batch)
+        XCTAssertNil(hotfix.planID)
+        let choices = try XCTUnwrap(hotfix.baselineChoices)
+        XCTAssertEqual(Set(choices.map(\.canonicalAnchor)), [onMain, onDevelop])
+        let older = try XCTUnwrap(batch.items.first { $0.remoteRef == "refs/heads/older" })
+        XCTAssertNil(older.baselineChoices, "新分支未包含发生歧义的提交，应继续预览")
+        let olderPlan = try await f.engine.store.plan(SyncPlan.self, id: XCTUnwrap(older.planID))
+        XCTAssertEqual(olderPlan.checkpoint.canonicalAnchor, common)
+
+        let main = try XCTUnwrap(choices.first { $0.sourceRef == "refs/heads/main" })
+        let rechecked = try await f.engine.reanalyzeReceive(batchID: batch.id, repositoryID: repos[0].id, baselines: [hotfix.branchKey: main])
+        let revised = try XCTUnwrap(rechecked.items.first { $0.remoteRef == hotfix.remoteRef })
+        XCTAssertNil(revised.failure)
+        let plan = try await f.engine.store.plan(SyncPlan.self, id: XCTUnwrap(revised.planID))
+        XCTAssertEqual(plan.checkpoint.canonicalAnchor, onMain)
+        let afterPreview = try await f.sourceFingerprint()
+        XCTAssertEqual(afterPreview, before, "选择基线只重新预览，不能直接合入")
+
+        let results = try await f.engine.applyReceive(batchID: batch.id, selection: [revised.id])
         XCTAssertEqual(results.map(\.state), [.applied], "\(results.map(\.detail))")
         let parent = try await git.text(["rev-parse", "refs/heads/hotfix^"])
-        XCTAssertTrue([onMain, onDevelop].contains(parent), "新分支接在一个已交接分支的原提交上")
+        XCTAssertEqual(parent, onMain)
+    }
+
+    func testReceiveUsesTheRemoteHeadFetchedByStatus() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject()
+        let remote = try await f.bRemote(repos[0])
+        let listed = try await f.collaboratorCommit(repos[0], file: "first.txt", content: "first\n")
+        let clone = f.root.appendingPathComponent("B next")
+        _ = try await f.git(f.root).checked(["clone", "--no-local", "--", remote.path, clone.path])
+        let next = try await f.commit(at: clone, file: "second.txt", content: "second\n", author: f.bAuthor, committer: f.bAuthor)
+        _ = try await f.git(clone).checked(["push", "--", remote.path, "HEAD:refs/test/queued"])
+
+        let marker = f.root.appendingPathComponent("advanced-once")
+        let wrapper = f.root.appendingPathComponent("git-wrapper.sh")
+        let script = """
+        #!/bin/sh
+        case "$*" in
+        *'ls-remote'*'\(remote.path)'*)
+          /usr/bin/git "$@" || exit $?
+          if [ ! -e '\(marker.path)' ]; then
+            /usr/bin/git -C '\(remote.path)' update-ref refs/heads/main '\(next)' '\(listed)' || exit $?
+            : > '\(marker.path)'
+          fi
+          exit 0
+          ;;
+        esac
+        exec /usr/bin/git "$@"
+        """
+        try FileSystem.write(Data(script.utf8), to: wrapper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
+        let engine = try BridgeEngine(root: f.state, gitExecutable: wrapper.path)
+        let scope = HandoffScope.project(project.id)
+        let batch = try await engine.prepareReceive(scope: scope, peerID: peer.id)
+        let item = try XCTUnwrap(batch.items.first)
+        let plan = try await engine.store.plan(SyncPlan.self, id: XCTUnwrap(item.planID))
+        let status = try await engine.savedHandoffStatus(scope: scope, peerID: peer.id)
+        let branch = try XCTUnwrap(status?.repositories.first?.branches.first)
+        XCTAssertEqual(branch.state, .remoteAhead(2))
+        XCTAssertEqual(branch.remoteHead, next)
+        XCTAssertEqual(plan.remoteHead, next)
+        XCTAssertEqual(plan.remoteNewCommits, 2)
+
+        let results = try await engine.applyReceive(batchID: batch.id, selection: [item.id])
+        XCTAssertEqual(results.map(\.state), [.applied], "\(results.map(\.detail))")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.source.appendingPathComponent("second.txt").path))
+        try await engine.shutdown()
     }
 
     /// Remote reads dominate a receive. Each repository is listed once, each incoming branch is fetched once

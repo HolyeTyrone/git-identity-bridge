@@ -193,38 +193,36 @@ public enum Presentation {
     }
 
     public static func diffLines(_ text: String) -> [DiffDisplayLine] {
-        guard !text.isEmpty else { return [] }
-        let rawLines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let rawLines = text.utf8.split(separator: 0x0A)
         var result: [DiffDisplayLine] = []
         result.reserveCapacity(rawLines.count)
-        var oldNum: Int?
-        var newNum: Int?
-        var index = 0
+        var next: (old: Int, new: Int)?
 
-        for sub in rawLines {
-            let line = String(sub)
-            if line.hasPrefix("diff --git ") || line.hasPrefix("index ") || line.hasPrefix("new file ")
-                || line.hasPrefix("deleted file ") || line.hasPrefix("rename ") || line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
+        for (index, sub) in rawLines.enumerated() {
+            let line = String(decoding: sub, as: UTF8.self)
+            if line.hasPrefix("diff --git ") {
+                next = nil
                 result.append(DiffDisplayLine(id: index, kind: .fileHeader, oldLine: nil, newLine: nil, text: line))
-                oldNum = nil; newNum = nil
-            } else if line.hasPrefix("@@") {
-                if let parsed = parseHunkStart(line) { oldNum = parsed.old; newNum = parsed.new }
+            } else if line.hasPrefix("@@ ") {
+                next = parseHunkStart(line)
                 result.append(DiffDisplayLine(id: index, kind: .hunk, oldLine: nil, newLine: nil, text: line))
-            } else if line.hasPrefix("+") {
-                let n = newNum
-                if let current = newNum { newNum = current + 1 }
-                result.append(DiffDisplayLine(id: index, kind: .addition, oldLine: nil, newLine: n, text: line))
-            } else if line.hasPrefix("-") {
-                let o = oldNum
-                if let current = oldNum { oldNum = current + 1 }
-                result.append(DiffDisplayLine(id: index, kind: .deletion, oldLine: o, newLine: nil, text: line))
+            } else if let numbers = next {
+                switch sub.first {
+                case 0x2B: // +
+                    result.append(DiffDisplayLine(id: index, kind: .addition, oldLine: nil, newLine: numbers.new, text: line))
+                    next = (numbers.old, numbers.new + 1)
+                case 0x2D: // -
+                    result.append(DiffDisplayLine(id: index, kind: .deletion, oldLine: numbers.old, newLine: nil, text: line))
+                    next = (numbers.old + 1, numbers.new)
+                case 0x20:
+                    result.append(DiffDisplayLine(id: index, kind: .context, oldLine: numbers.old, newLine: numbers.new, text: line))
+                    next = (numbers.old + 1, numbers.new + 1)
+                default: // Git's no-newline marker is not a source line.
+                    result.append(DiffDisplayLine(id: index, kind: .context, oldLine: nil, newLine: nil, text: line))
+                }
             } else {
-                let o = oldNum, n = newNum
-                if let current = oldNum { oldNum = current + 1 }
-                if let current = newNum { newNum = current + 1 }
-                result.append(DiffDisplayLine(id: index, kind: .context, oldLine: o, newLine: n, text: line))
+                result.append(DiffDisplayLine(id: index, kind: .fileHeader, oldLine: nil, newLine: nil, text: line))
             }
-            index += 1
         }
         return result
     }
@@ -306,11 +304,12 @@ public enum Presentation {
         return lines
     }
 
-    /// Receive restore summary: handles multiple restored authors and Co-Author changes/removals.
+    /// Receive restore summary: the card leads with the Author but details include both roles.
     public static func restoreSummary(_ summary: RewriteSummary) -> (short: String, full: String, coAuthors: [IdentityChangeLine]) {
         let changed = (summary.identityPreview ?? []).filter(\.changed)
         let authorChanges = changed.filter { $0.role == .author }
-        let primary = authorChanges.isEmpty ? changed.filter { $0.role == .committer } : authorChanges
+        let committerChanges = changed.filter { $0.role == .committer }
+        let primary = authorChanges.isEmpty ? committerChanges : authorChanges
         let coAuthorLines = changed.filter { $0.role == .coAuthor }.map { entry in
             let fromFull = entry.from?.display ?? "（未知协作者）"
             let fromShort = entry.from?.name ?? "（未知协作者）"
@@ -333,7 +332,9 @@ public enum Presentation {
             return ("保留原样", "保留原样", coAuthorLines)
         }
         let short = primary.count == 1 ? "\(from.name) → \(to.name)" : "\(from.name) → \(to.name) 等 \(primary.count) 组"
-        let full = primary.map { "\($0.from?.display ?? "—") → \($0.to?.display ?? "—")（\($0.commitCount) 个提交）" }.joined(separator: "\n")
+        let full = (authorChanges + committerChanges).map {
+            "\($0.role == .author ? "作者" : "提交者")：\($0.from?.display ?? "—") → \($0.to?.display ?? "—")（\($0.commitCount) 个提交）"
+        }.joined(separator: "\n")
         return (short, full, coAuthorLines)
     }
 
@@ -349,6 +350,10 @@ public enum Presentation {
             return ("本机这个分支做过 reset / rebase，和上次交接的历史接不上",
                     "如果是有意修改，在仓库详情里用「覆盖 \(peerName) 上的历史」重新交出；否则先把本机分支恢复到包含上次交接的提交。")
         }
+        if has("请先选择本机基线") {
+            return ("这条远端分支可以接到多个已确认的本机基线",
+                    "选择要接回的本机分支。确认重新生成的预览后，再合入本机。")
+        }
         if has("映射歧义", "同步记录不一致") {
             return ("这个分支和本机其他分支对同一个提交的同步记录对不上",
                     "其他分支可以照常合入。点「重新检查」再试；仍然出现时，在仓库详情查看各分支状态，必要时重新交出相关分支。")
@@ -356,7 +361,7 @@ public enum Presentation {
         if has("还没有交接成功", "尚无已同步的基准分支") {
             return ("这个仓库还没有交接成功过的分支", "先「交给 \(peerName)」完成一次推送，再取回 \(peerName) 上的新分支。")
         }
-        if has("未知 parent") {
+        if has("未知 parent", "没有共同映射基线") {
             return ("\(peerName) 上这个分支包含本机不认识的提交",
                     "它不是从已交接的分支拉出来的。请在 \(peerName) 上基于已交接的分支重新创建，再取回。")
         }

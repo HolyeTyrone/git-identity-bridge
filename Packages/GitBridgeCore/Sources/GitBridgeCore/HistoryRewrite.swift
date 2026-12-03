@@ -193,22 +193,21 @@ public struct HistoryRewriteEngine: Sendable {
         try await store.saveMappings(inherited)
     }
 
-    /// Collects (and verifies against real objects) the confirmed ancestry maps of the donor
-    /// branches. Nothing is saved; the caller chooses the epoch and re-keys the maps.
-    func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient) async throws -> (mappings: [CommitMapping], kept: [Int], skipped: [Int]) {
+    /// Verifies only confirmed ancestry shared with the incoming branch. An explicitly chosen
+    /// donor is first; it can resolve disagreements with its maps, but not with other donors' maps.
+    func collectCrossBranchConfirmedMappings(from sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient, sharedHeads: [String])], repositoryID: UUID, url: String, rules: IdentityRules, localBranchHeads: [String], sourceGit: GitClient,
+                                             preferFirst: Bool) async throws -> (mappings: [CommitMapping], kept: [Int], ambiguous: Set<Int>) {
         guard !sources.isEmpty, !localBranchHeads.isEmpty else {
             throw BridgeError.mapping("缺少可用于恢复远端新分支的本机已同步基线")
         }
         for head in localBranchHeads { try ObjectID.validate(head) }
         let localIDs = Set(try await sourceGit.text(["rev-list", "--topo-order"] + Array(Set(localBranchHeads)).sorted() + ["--"]).split(separator: "\n").map(String.init))
-        var collectedByPublished: [String: CommitMapping] = [:]
-        var collectedByCanonical: [String: CommitMapping] = [:]
+        var collectedByPublished: [String: (map: CommitMapping, donor: Int)] = [:]
+        var collectedByCanonical: [String: (map: CommitMapping, donor: Int)] = [:]
 
-        var kept: [Int] = [], skipped: [Int] = []
+        var kept: [Int] = [], ambiguous: Set<Int> = []
         for (index, entry) in sources.enumerated() {
             let checkpoint = entry.checkpoint, baseline = entry.baseline
-            var donorByPublished: [String: CommitMapping] = [:]
-            var conflicts = false
             guard baseline.repositoryID == repositoryID,
                   try TargetURL.normalized(baseline.url) == TargetURL.normalized(url),
                   baseline.rules.hasSameExportIdentity(as: rules) else {
@@ -219,7 +218,7 @@ public struct HistoryRewriteEngine: Sendable {
             guard let anchor = reverse[checkpoint.remoteHead], anchor.canonical == checkpoint.canonicalAnchor, anchor.tree == checkpoint.tree else {
                 throw BridgeError.mapping("基准分支缺少精确 checkpoint anchor")
             }
-            let ids = try await GitObjects.commits(checkpoint.remoteHead, in: entry.git)
+            let ids = try await entry.git.text(["rev-list", "--topo-order"] + entry.sharedHeads + ["--"]).split(separator: "\n").map(String.init)
             let confirmed = try ids.map { oid -> CommitMapping in
                 guard let map = reverse[oid], map.epochID == baseline.id, localIDs.contains(map.canonical) else {
                     throw BridgeError.mapping("已确认基准分支缺少本机祖先或精确映射，停止恢复远端新分支")
@@ -245,21 +244,26 @@ public struct HistoryRewriteEngine: Sendable {
                           canonical.parents == expectedParents else {
                         throw BridgeError.mapping("基准映射的真实 tree 或 parent 不一致，停止继承")
                     }
-                    // Donors that disagree (e.g. a twin commit an older version restored) are skipped as a whole,
-                    // never mixed: the kept donors stay one consistent mapping.
-                    if let existing = collectedByPublished[map.published], existing.canonical != map.canonical { conflicts = true }
-                    if let existing = collectedByCanonical[map.canonical], existing.published != map.published { conflicts = true }
-                    donorByPublished[map.published] = map
                 }
             }
-            if conflicts { skipped.append(index); continue }
-            for map in donorByPublished.values {
-                collectedByPublished[map.published] = map
-                collectedByCanonical[map.canonical] = map
+            var conflicts: Set<Int> = []
+            for map in confirmed {
+                if let existing = collectedByPublished[map.published], existing.map.canonical != map.canonical { conflicts.insert(existing.donor) }
+                if let existing = collectedByCanonical[map.canonical], existing.map.published != map.published { conflicts.insert(existing.donor) }
+            }
+            if preferFirst && conflicts.contains(0) { continue }
+            if !conflicts.isEmpty {
+                ambiguous.formUnion(conflicts)
+                ambiguous.insert(index)
+                continue
+            }
+            for map in confirmed where collectedByPublished[map.published] == nil {
+                collectedByPublished[map.published] = (map, index)
+                collectedByCanonical[map.canonical] = (map, index)
             }
             kept.append(index)
         }
-        return (collectedByPublished.values.sorted { $0.published < $1.published }, kept, skipped)
+        return (collectedByPublished.values.map(\.map).sorted { $0.published < $1.published }, kept, ambiguous)
     }
 
     public func restoreFromConfirmedAncestry(remoteHead: String, excludingRemoteHeads: [String], epoch: MappingEpoch, git: GitClient, taskID: UUID? = nil, progress: ProgressSink? = nil) async throws -> RewriteSummary {

@@ -156,7 +156,8 @@ struct HandoffSettingsSheet: View {
                     url: sampleURL,
                     matchEmail: settings.wrappedValue.author.email,
                     engine: app.engine,
-                    identifier: "defaults-ssh"
+                    identifier: "defaults-ssh",
+                    isTemplate: true
                 )
             }
         }

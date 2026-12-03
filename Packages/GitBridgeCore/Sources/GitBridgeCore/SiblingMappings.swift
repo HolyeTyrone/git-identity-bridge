@@ -66,21 +66,4 @@ extension BridgeEngine {
         let remote = GitClient(path: path, runner: runner, managed: true)
         guard try await remote.text(["rev-parse", "--is-bare-repository"]) == "true" else { throw BridgeError.invalid(Self.localRemoteNotBare) }
     }
-
-    /// Donor order for a new remote branch: donors whose remote head the new branch contains come first, then the
-    /// nearest fork, the newest sync and the branch name, so the branch B started it from wins any disagreement.
-    func donorPriority(_ heads: [(remoteHead: String, updated: Date, ref: String)], newHead: String, git: GitClient) async throws -> [Int] {
-        var keys: [(index: Int, contained: Bool, distance: Int)] = []
-        for (index, head) in heads.enumerated() {
-            let contained = try await git.isAncestor(head.remoteHead, newHead)
-            let distance = Int(try await git.text(["rev-list", "--count", "\(head.remoteHead)..\(newHead)"])) ?? Int.max
-            keys.append((index, contained, distance))
-        }
-        return keys.sorted { a, b in
-            if a.contained != b.contained { return a.contained }
-            if a.distance != b.distance { return a.distance < b.distance }
-            if heads[a.index].updated != heads[b.index].updated { return heads[a.index].updated > heads[b.index].updated }
-            return heads[a.index].ref < heads[b.index].ref
-        }.map(\.index)
-    }
 }

@@ -147,11 +147,36 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         let legacyOnly = RewriteSummary(head: "abc", total: 1, created: 1, reused: 0, identityChanges: 1, signaturesRemoved: 0, identityExamples: ["raw line"])
         XCTAssertEqual(Presentation.exportIdentityLines(legacyOnly).map(\.text), ["raw line"])
 
-        let restore = Presentation.restoreSummary(summary)
+        var incoming = summary
+        incoming.identityPreview?[1] = IdentityChangePreview(role: .committer, from: remote, to: localB, commitCount: 3)
+        let restore = Presentation.restoreSummary(incoming)
         XCTAssertEqual(restore.short, "Alice → Peer 等 2 组")
-        XCTAssertTrue(restore.full.contains(localA.display) && restore.full.contains(localB.display))
+        XCTAssertEqual(restore.full.split(separator: "\n").map(String.init), [
+            "作者：\(localA.display) → \(remote.display)（2 个提交）",
+            "作者：\(localB.display) → \(remote.display)（1 个提交）",
+            "提交者：\(remote.display) → \(localB.display)（3 个提交）",
+        ])
         XCTAssertEqual(restore.coAuthors.map(\.text), ["移除协作者：CoDev · 1 个提交"])
         XCTAssertEqual(restore.coAuthors.first?.tone, .warning)
+    }
+
+    func testGitDiffPreservesSignPrefixedContentAndLineNumbers() async throws {
+        let f = try await GitFixture.make()
+        _ = try await f.commit(at: f.source, file: "a.txt", content: "-- old\ncontext\nold")
+        let before = try await f.commit(at: f.source, file: "b.txt", content: "before\n")
+        _ = try await f.commit(at: f.source, file: "a.txt", content: "++ new\ncontext\nnew\n")
+        let after = try await f.commit(at: f.source, file: "b.txt", content: "after\n")
+        let diff = try await f.git(f.source).text(["diff", "--no-ext-diff", "--no-textconv", before, after, "--"])
+        let lines = Presentation.diffLines(diff)
+        let removed = try XCTUnwrap(lines.first { $0.text == "--- old" })
+        let added = try XCTUnwrap(lines.first { $0.text == "+++ new" })
+        XCTAssertEqual(removed.kind, .deletion); XCTAssertEqual(removed.oldLine, 1)
+        XCTAssertEqual(added.kind, .addition); XCTAssertEqual(added.newLine, 1)
+        XCTAssertEqual(lines.first { $0.text == "+new" }?.newLine, 3)
+        let noNewline = try XCTUnwrap(lines.first { $0.text.hasPrefix("\\ No newline") })
+        XCTAssertNil(noNewline.oldLine); XCTAssertNil(noNewline.newLine)
+        XCTAssertEqual(lines.first { $0.text == "+++ b/b.txt" }?.kind, .fileHeader)
+        XCTAssertEqual(lines.first { $0.text == "+after" }?.newLine, 1)
     }
 
     @MainActor func testAuthPresentationSSHCandidateAndDiffLines() async throws {

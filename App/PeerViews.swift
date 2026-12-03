@@ -10,6 +10,7 @@ struct TransportAuthPicker: View {
     let engine: BridgeEngine
     var identifier = "ssh"
     var accepted: [String] = []
+    var isTemplate = false
 
     private var transport: TargetTransport? {
         guard let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -23,7 +24,7 @@ struct TransportAuthPicker: View {
         case .https(let raw)?:
             HTTPSCredentialPicker(
                 profile: $profile,
-                url: raw,
+                credentialURL: isTemplate ? nil : raw,
                 isPlainHTTP: transport?.isPlainHTTP ?? false,
                 engine: engine,
                 identifier: identifier
@@ -43,18 +44,13 @@ struct TransportAuthPicker: View {
 /// HTTPS / HTTP authentication: system Keychain or explicit username isolated in macOS Keychain.
 struct HTTPSCredentialPicker: View {
     @Binding var profile: SSHProfile
-    let url: String
+    let credentialURL: String?
     let isPlainHTTP: Bool
     let engine: BridgeEngine
     var identifier = "https"
 
     @State private var useExplicitAccount = false
     @State private var username = ""
-    @State private var hasStoredSecret: Bool?
-    @State private var showSecretEditor = false
-    @State private var secretInput = ""
-    @State private var error: String?
-    @State private var working = false
 
     private var cleanUser: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -80,47 +76,67 @@ struct HTTPSCredentialPicker: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 170)
                         .accessibilityIdentifier("\(identifier)-https-username")
-                    if let hasStoredSecret {
-                        StatusCapsule(
-                            Pill(hasStoredSecret ? "已存钥匙串" : "未存钥匙串", hasStoredSecret ? .success : .neutral),
-                            icon: hasStoredSecret ? "checkmark.shield" : "key"
-                        )
-                    }
-                    Button(hasStoredSecret == true ? "更新密码…" : "存入钥匙串…") {
-                        secretInput = ""; error = nil; showSecretEditor = true
-                    }
-                    .controlSize(.small)
-                    .disabled(cleanUser.isEmpty || working)
-                    .popover(isPresented: $showSecretEditor, arrowEdge: .bottom) {
-                        keychainPopover
-                    }
-                    if hasStoredSecret == true {
-                        Button("清除") { eraseSecret() }
-                            .controlSize(.small)
-                            .disabled(working)
+                    if let credentialURL, !cleanUser.isEmpty {
+                        HTTPSKeychainControls(url: credentialURL, username: cleanUser, engine: engine, identifier: identifier)
+                            .id(credentialURL).id(cleanUser)
                     }
                 }
+                if credentialURL == nil {
+                    Text("请在具体仓库的「高级设置 › 认证」管理钥匙串凭证。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            ErrorLine(text: error)
         }
         .onAppear {
             username = profile.httpsUsername ?? ""
             useExplicitAccount = profile.cleanHTTPSUsername != nil
         }
         .onChange(of: useExplicitAccount) { _, explicit in
-            if explicit {
-                profile.httpsUsername = cleanUser.isEmpty ? nil : cleanUser
-            } else {
-                profile.httpsUsername = nil
-                hasStoredSecret = nil
-            }
+            profile.httpsUsername = explicit && !cleanUser.isEmpty ? cleanUser : nil
         }
         .onChange(of: username) { _, _ in
             if useExplicitAccount { profile.httpsUsername = cleanUser.isEmpty ? nil : cleanUser }
         }
-        .task(id: "\(url)|\(cleanUser)|\(useExplicitAccount)") {
-            guard useExplicitAccount, !cleanUser.isEmpty else { hasStoredSecret = nil; return }
-            hasStoredSecret = (try? await engine.ssh.hasHTTPSCredential(url: url, username: cleanUser)) ?? false
+    }
+}
+
+/// The URL here belongs to a concrete repository, never to a template preview.
+struct HTTPSKeychainControls: View {
+    let url: String
+    let username: String
+    let engine: BridgeEngine
+    let identifier: String
+
+    @State private var hasStoredSecret: Bool?
+    @State private var showSecretEditor = false
+    @State private var secretInput = ""
+    @State private var error: String?
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if let hasStoredSecret {
+                    StatusCapsule(
+                        Pill(hasStoredSecret ? "已存钥匙串" : "未存钥匙串", hasStoredSecret ? .success : .neutral),
+                        icon: hasStoredSecret ? "checkmark.shield" : "key"
+                    )
+                }
+                Button(hasStoredSecret == true ? "更新密码…" : "存入钥匙串…") {
+                    secretInput = ""; error = nil; showSecretEditor = true
+                }
+                .controlSize(.small)
+                .disabled(working || hasStoredSecret == nil)
+                .accessibilityIdentifier("\(identifier)-https-edit-secret")
+                .popover(isPresented: $showSecretEditor, arrowEdge: .bottom) { keychainPopover }
+                if hasStoredSecret == true {
+                    Button("清除") { eraseSecret() }.controlSize(.small).disabled(working)
+                }
+            }
+            ErrorLine(text: error)
+        }
+        .task {
+            hasStoredSecret = (try? await engine.ssh.hasHTTPSCredential(url: url, username: username)) ?? false
         }
     }
 
@@ -128,8 +144,9 @@ struct HTTPSCredentialPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.shield").foregroundStyle(.green)
-                Text("存入 macOS 钥匙串 · \(cleanUser)").font(.headline)
+                Text("存入 macOS 钥匙串 · \(username)").font(.headline)
             }
+            Text(url).font(.caption.monospaced()).foregroundStyle(.secondary)
             SecureField("密码或 Personal Access Token", text: $secretInput)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 320)
@@ -149,13 +166,12 @@ struct HTTPSCredentialPicker: View {
     }
 
     private func storeSecret() {
-        let user = cleanUser, secret = secretInput
-        guard !user.isEmpty, !secret.isEmpty else { return }
+        let secret = secretInput
         working = true; error = nil
         Task {
             defer { working = false; secretInput = "" }
             do {
-                try await engine.ssh.storeHTTPSCredential(url: url, username: user, secret: secret)
+                try await engine.ssh.storeHTTPSCredential(url: url, username: username, secret: secret)
                 hasStoredSecret = true
                 showSecretEditor = false
             } catch {
@@ -165,13 +181,11 @@ struct HTTPSCredentialPicker: View {
     }
 
     private func eraseSecret() {
-        let user = cleanUser
-        guard !user.isEmpty else { return }
         working = true; error = nil
         Task {
             defer { working = false }
             do {
-                try await engine.ssh.eraseHTTPSCredential(url: url, username: user)
+                try await engine.ssh.eraseHTTPSCredential(url: url, username: username)
                 hasStoredSecret = false
             } catch {
                 self.error = Redactor.clean(error.localizedDescription)
@@ -534,7 +548,7 @@ struct AddPeerSheet: View {
                     }
                     GridRow(alignment: .top) {
                         Text("认证").padding(.top, 4)
-                        TransportAuthPicker(profile: $ssh, url: sample, matchEmail: author.email, engine: app.engine)
+                        TransportAuthPicker(profile: $ssh, url: sample, matchEmail: author.email, engine: app.engine, isTemplate: true)
                     }
                 }
                 ErrorLine(text: error)
@@ -704,7 +718,8 @@ struct PeerPage: View {
             }
             GridRow(alignment: .top) {
                 Text("认证").padding(.top, 4)
-                TransportAuthPicker(profile: peer.initial.ssh, url: sample, matchEmail: peer.wrappedValue.initial.author.email, engine: app.engine, accepted: acceptedFingerprints)
+                TransportAuthPicker(profile: peer.initial.ssh, url: sample, matchEmail: peer.wrappedValue.initial.author.email,
+                                    engine: app.engine, accepted: acceptedFingerprints, isTemplate: true)
             }
             GridRow(alignment: .top) {
                 Text("其他身份").padding(.top, 4)

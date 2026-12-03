@@ -21,6 +21,7 @@ public final class ReceiveFlow: Identifiable {
     public private(set) var excluded: Set<UUID> = []
     public private(set) var results: [ReceiveResult] = []
     @ObservationIgnored private var names: [ReceiveBranchKey: String] = [:]
+    @ObservationIgnored private var baselines: [ReceiveBranchKey: ReceiveBaseline] = [:]
     @ObservationIgnored private var ignoredItems: Set<UUID> = []
     @ObservationIgnored private var skippedItems: Set<UUID> = []
     @ObservationIgnored private var stoppedTargets: Set<UUID> = []
@@ -34,6 +35,7 @@ public final class ReceiveFlow: Identifiable {
 
     public func start() async {
         phase = .checking; results = []; skippedItems = []
+        baselines.removeAll()
         let ok = await tasks.perform("从 \(peerName) 取回") {
             let batch = try await self.engine.prepareReceive(scope: self.scope, peerID: self.peerID, excluding: self.excluded,
                                                              localBranchNames: self.names, progress: self.tasks.progressSink)
@@ -59,11 +61,26 @@ public final class ReceiveFlow: Identifiable {
     public func rename(_ item: ReceiveItem, to branch: String) async {
         let name = branch.trimmingCharacters(in: .whitespaces)
         guard let batch, !name.isEmpty else { return }
-        names[ReceiveBranchKey(repositoryID: item.repositoryID, remoteRef: item.remoteRef)] = name.hasPrefix("refs/") ? name : "refs/heads/\(name)"
+        names[item.branchKey] = name.hasPrefix("refs/") ? name : "refs/heads/\(name)"
         _ = await tasks.perform("改本机分支名") {
-            let updated = try await self.engine.reanalyzeReceive(batchID: batch.id, repositoryID: item.repositoryID, localBranchNames: self.names, progress: self.tasks.progressSink)
-            try await self.adopt(updated, reanalyzed: item.repositoryID)
+            try await self.reanalyze(batchID: batch.id, repositoryID: item.repositoryID)
         }
+    }
+
+    public func chooseBaseline(_ baseline: ReceiveBaseline, for item: ReceiveItem) async {
+        guard let batch else { return }
+        _ = await tasks.perform("按所选基线重新预览") {
+            self.baselines[item.branchKey] = baseline
+            try await self.reanalyze(batchID: batch.id, repositoryID: item.repositoryID)
+        }
+    }
+
+    public func chosenBaseline(for item: ReceiveItem) -> ReceiveBaseline? { baselines[item.branchKey] }
+
+    private func reanalyze(batchID: UUID, repositoryID: UUID) async throws {
+        let updated = try await engine.reanalyzeReceive(batchID: batchID, repositoryID: repositoryID, localBranchNames: names,
+                                                       baselines: baselines, progress: tasks.progressSink)
+        try await adopt(updated, reanalyzed: repositoryID)
     }
 
     /// 「忽略这个分支」: remembered in the binding; no longer offered or counted.
@@ -91,8 +108,7 @@ public final class ReceiveFlow: Identifiable {
             }
             let defaults = try await self.engine.handoffDefaults(scope: self.scope, peerID: self.peerID)
             _ = try await self.library.saveHandoff(scope: self.scope, peerID: self.peerID, defaults: defaults, repositories: drafts)
-            let updated = try await self.engine.reanalyzeReceive(batchID: batch.id, repositoryID: repositoryID, localBranchNames: self.names, progress: self.tasks.progressSink)
-            try await self.adopt(updated, reanalyzed: repositoryID)
+            try await self.reanalyze(batchID: batch.id, repositoryID: repositoryID)
         }
     }
 

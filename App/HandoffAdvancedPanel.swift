@@ -97,6 +97,11 @@ struct HandoffAdvancedPanel: View {
                             Text(Presentation.authSummary(url: effectiveURL, ssh: defaults.ssh))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
+                            if loaded, let effectiveURL, case .https(let address)? = try? TargetURL.parse(effectiveURL),
+                               let username = defaults.ssh.cleanHTTPSUsername {
+                                HTTPSKeychainControls(url: address, username: username, engine: app.engine, identifier: "advanced-ssh")
+                                    .id(address).id(username)
+                            }
                         }
                     }
                 }

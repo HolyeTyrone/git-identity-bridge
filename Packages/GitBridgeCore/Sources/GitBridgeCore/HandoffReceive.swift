@@ -6,6 +6,20 @@ public struct ReceiveBranchKey: Codable, Hashable, Sendable {
     public init(repositoryID: UUID, remoteRef: String) { self.repositoryID = repositoryID; self.remoteRef = remoteRef }
 }
 
+public struct ReceiveBaseline: Codable, Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let sourceRef: String
+    public let remoteRef: String
+    public let canonicalAnchor: String
+    let epochID: UUID
+    let remoteHead: String
+
+    init(target: PublishTarget, checkpoint: SyncCheckpoint) {
+        id = target.id; sourceRef = target.sourceRef; remoteRef = target.targetRef
+        canonicalAnchor = checkpoint.canonicalAnchor; epochID = checkpoint.epochID; remoteHead = checkpoint.remoteHead
+    }
+}
+
 public struct ReceiveItem: Codable, Hashable, Sendable, Identifiable {
     /// Equals `planID` when the analysis succeeded.
     public var id: UUID
@@ -17,6 +31,8 @@ public struct ReceiveItem: Codable, Hashable, Sendable, Identifiable {
     public var planID: UUID?
     /// Set when this branch cannot be received automatically; other branches are unaffected.
     public var failure: String?
+    public var baselineChoices: [ReceiveBaseline]? = nil
+    public var branchKey: ReceiveBranchKey { ReceiveBranchKey(repositoryID: repositoryID, remoteRef: remoteRef) }
 }
 
 public struct ReceiveResult: Codable, Hashable, Sendable, Identifiable {
@@ -73,7 +89,7 @@ extension BridgeEngine {
             if !records.isEmpty { _ = try await withLocks(records.map(\.commonDirectory)) { try await self.inspector.preflight(records, progress: progress) } }
             let analyzed = try await boundedConcurrentMap(candidates, limit: Self.receiveConcurrency) { status -> (items: [ReceiveItem], remoteDeleted: [UUID]) in
                 guard let repository = repositories.first(where: { $0.id == status.repositoryID }) else { return ([], []) }
-                return try await self.receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, progress: progress)
+                return try await self.receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, baselines: [:], progress: progress)
             }
             for result in analyzed {
                 batch.items += try await receiveOrder(result.items)
@@ -87,7 +103,7 @@ extension BridgeEngine {
     }
 
     /// Re-checks one repository (e.g. after its restore identity changed) and replaces only its items.
-    public func reanalyzeReceive(batchID: UUID, repositoryID: UUID, localBranchNames: [ReceiveBranchKey: String] = [:],
+    public func reanalyzeReceive(batchID: UUID, repositoryID: UUID, localBranchNames: [ReceiveBranchKey: String] = [:], baselines: [ReceiveBranchKey: ReceiveBaseline] = [:],
                                  progress: ProgressSink? = nil) async throws -> ReceiveBatch {
         var batch = try await store.plan(ReceiveBatch.self, id: batchID)
         let peer = try await peer(batch.peerID)
@@ -101,7 +117,7 @@ extension BridgeEngine {
                 let record = receiveCheckRecord(repository, status: status)
                 _ = try await withLocks([record.commonDirectory]) { try await self.inspector.preflight([record], progress: progress) }
             }
-            let analyzed = try await receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, progress: progress)
+            let analyzed = try await receiveItems(repository: repository, status: status, peer: peer, localBranchNames: localBranchNames, baselines: baselines, progress: progress)
             let ordered = try await receiveOrder(analyzed.items)
             var merged: [ReceiveItem] = [], inserted = false
             for item in batch.items {
@@ -202,7 +218,7 @@ extension BridgeEngine {
         return record
     }
 
-    func receiveItems(repository: RepositoryRecord, status: RepositoryHandoffStatus, peer: PeerProfile, localBranchNames: [ReceiveBranchKey: String],
+    func receiveItems(repository: RepositoryRecord, status: RepositoryHandoffStatus, peer: PeerProfile, localBranchNames: [ReceiveBranchKey: String], baselines: [ReceiveBranchKey: ReceiveBaseline],
                       progress: ProgressSink?) async throws -> (items: [ReceiveItem], remoteDeleted: [UUID]) {
         guard let binding = peer.binding(for: repository.id) else { return ([], []) }
         var items: [ReceiveItem] = [], deleted: [UUID] = []
@@ -237,14 +253,15 @@ extension BridgeEngine {
             try Task.checkCancellation()
             // A member with this remote branch has no baseline (else it would not be new): keep its local name.
             let pending = members.first { $0.targetRef == remoteRef }
-            let localRef = localBranchNames[ReceiveBranchKey(repositoryID: repository.id, remoteRef: remoteRef)] ?? pending?.sourceRef ?? remoteRef
+            let key = ReceiveBranchKey(repositoryID: repository.id, remoteRef: remoteRef)
+            let localRef = localBranchNames[key] ?? pending?.sourceRef ?? remoteRef
             guard let donorID = donor?.id else {
                 items.append(ReceiveItem(id: UUID(), repositoryID: repository.id, targetID: pending?.id, remoteRef: remoteRef, localRef: localRef, isNewBranch: true,
                                          planID: nil, failure: "这个仓库还没有交接成功过的分支，不能取回 B 上的新分支"))
                 continue
             }
             items.append(try await analyzedItem(repository: repository, targetID: pending?.id, remoteRef: remoteRef, localRef: localRef, isNew: true) {
-                try await self.analyzeRemoteBranch(donorTargetID: donorID, remoteRef: remoteRef, localRef: localRef, snapshot: true, progress: progress)
+                try await self.analyzeRemoteBranch(donorTargetID: donorID, remoteRef: remoteRef, localRef: localRef, baseline: baselines[key], snapshot: true, progress: progress)
             })
         }
         return (items, deleted)
@@ -260,8 +277,10 @@ extension BridgeEngine {
             throw BridgeError.blocked(issues)
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            let choices: [ReceiveBaseline]?
+            if case BridgeError.ambiguousReceiveBaseline(let baselines) = error { choices = baselines } else { choices = nil }
             return ReceiveItem(id: UUID(), repositoryID: repository.id, targetID: targetID, remoteRef: remoteRef, localRef: localRef, isNewBranch: isNew,
-                               planID: nil, failure: Redactor.clean(error.localizedDescription))
+                               planID: nil, failure: Redactor.clean(error.localizedDescription), baselineChoices: choices)
         }
     }
 

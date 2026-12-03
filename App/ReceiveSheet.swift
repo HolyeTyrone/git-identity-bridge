@@ -264,7 +264,7 @@ struct ReceiveItemCard: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 8) {
                             BranchChip(name: Presentation.branch(item.remoteRef))
-                            StatusCapsule(Pill("暂时不能取回", .warning))
+                            StatusCapsule(Pill(item.baselineChoices == nil ? "暂时不能取回" : "待选基线", .warning))
                         }
                         Text(explained.cause).font(.callout.weight(.medium))
                         Text(explained.advice).font(.caption).foregroundStyle(.secondary)
@@ -274,12 +274,33 @@ struct ReceiveItemCard: View {
                         .font(.caption)
                     }
                     Spacer()
-                    Button("任务与恢复", action: openTasks).controlSize(.small)
+                    if let choices = item.baselineChoices {
+                        Menu("选择本机基线") {
+                            ForEach(choices) { choice in
+                                let local = Presentation.branch(choice.sourceRef), remote = Presentation.branch(choice.remoteRef)
+                                let label = local == remote ? local : "\(local) → \(remote)"
+                                Button("\(label) · 上次同步 \(choice.canonicalAnchor.prefix(8))") {
+                                    Task { await flow.chooseBaseline(choice, for: item) }
+                                }
+                                .accessibilityIdentifier("receive-baseline-option-\(local)")
+                            }
+                        }
+                        .controlSize(.small).fixedSize()
+                        .disabled(app.tasks.isBusy)
+                        .accessibilityIdentifier("receive-baseline-\(name)-\(branch)")
+                    } else {
+                        Button("任务与恢复", action: openTasks).controlSize(.small)
+                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("receive-failure-\(name)-\(Presentation.branch(item.remoteRef))")
             } else if let plan {
                 header(plan)
+                if item.isNewBranch, let baseline = flow.chosenBaseline(for: item) {
+                    Label("本机基线 · \(Presentation.branch(baseline.sourceRef)) · \(plan.checkpoint.canonicalAnchor.prefix(8))",
+                          systemImage: "arrow.triangle.branch")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 commits(plan)
                 let restore = Presentation.restoreSummary(plan.restore)
                 HStack(spacing: 14) {
@@ -294,6 +315,13 @@ struct ReceiveItemCard: View {
                             .accessibilityIdentifier("receive-restore-\(name)")
                     }
                     files(plan)
+                }
+                if restore.full != restore.short {
+                    DisclosureGroup("身份变化详情") {
+                        Text(restore.full).font(.caption).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
                 }
                 ForEach(restore.coAuthors) { line in
                     Text(line.text)

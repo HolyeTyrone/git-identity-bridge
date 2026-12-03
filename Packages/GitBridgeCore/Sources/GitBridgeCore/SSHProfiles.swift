@@ -247,6 +247,7 @@ public struct SSHProfileService: Sendable {
         case .local(let path):
             return PreparedAuthentication(environment: environment, config: [], fingerprint: Codec.digest(Data(path.utf8)), display: ["本地 bare remote；无需认证"])
         case .https(let raw):
+            if environment["GIT_ASKPASS"] != nil { environment["GIB_HTTP_ASKPASS"] = "1" }
             let sourceGit = GitClient(path: source.path, runner: runner)
             let configured = try await sourceGit.run(["config", "--null", "--get-all", "credential.helper"]).stdout
             var helpers: [String] = []

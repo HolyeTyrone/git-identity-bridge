@@ -11,7 +11,7 @@ struct AskpassHelper {
         let prompt = CommandLine.arguments.dropFirst().joined(separator: " ")
         let redacted = prompt.replacingOccurrences(of: #"(?i)(https?://)[^\s/@]+(?::[^\s/@]*)?@"#, with: "$1[redacted]@", options: .regularExpression)
         alert.informativeText = redacted
-        let isUsername = redacted.localizedCaseInsensitiveContains("username")
+        let isUsername = ProcessInfo.processInfo.environment["GIB_HTTP_ASKPASS"] == "1" && prompt.hasPrefix("Username for '")
         let input: NSTextField = isUsername
             ? NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
             : NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))

@@ -140,8 +140,9 @@ extension BridgeEngine {
     }
 
     /// `snapshot`: part of a batch receive; the fetched remote state is the plan, without a second remote read at the end.
+    /// `donorTargetID` locates the configuration group; `baseline` is an explicit choice for conflicting ancestry.
     public func analyzeRemoteBranch(donorTargetID: UUID, remoteRef: String, localRef: String? = nil, selectedRepositoryIDs: [UUID]? = nil,
-                                    snapshot: Bool = false, progress: ProgressSink? = nil) async throws -> SyncPlan {
+                                    baseline: ReceiveBaseline? = nil, snapshot: Bool = false, progress: ProgressSink? = nil) async throws -> SyncPlan {
         let destinationLocalRef = localRef ?? remoteRef
         try await validateRef(remoteRef)
         try await validateRef(destinationLocalRef)
@@ -207,7 +208,7 @@ extension BridgeEngine {
                 )
                 persist = true
             }
-            return try await self.analyzeUntrackedTargetLocked(target: branchTarget, persist: persist, repositories: scope, snapshot: snapshot, progress: progress)
+            return try await self.analyzeUntrackedTargetLocked(target: branchTarget, persist: persist, repositories: scope, baseline: baseline, snapshot: snapshot, progress: progress)
         }
     }
 
@@ -277,8 +278,11 @@ extension BridgeEngine {
                 throw BridgeError.mapping("已确认发布提交的对象库丢失或不完整，请恢复完整同步备份")
             }
             let remote: String, fromStatus: Bool
-            if let observed = observedRemote, try await publish.run(["cat-file", "-e", "\(observed)^{commit}"]).exitCode == 0 {
+            if let observed = observedRemote {
                 // The status check of this receive already fetched these objects: no second network round trip.
+                guard try await publish.oid(observed) == observed else {
+                    throw BridgeError.stale("交接检查的远端快照已不可用，请重新检查")
+                }
                 _ = try await publish.checked(["update-ref", "refs/bridge/observed", observed])
                 remote = observed; fromStatus = true
             } else {
@@ -372,7 +376,8 @@ extension BridgeEngine {
         }
     }
 
-    private func analyzeUntrackedTargetLocked(target proposed: PublishTarget, persist: Bool, repositories: [RepositoryRecord], snapshot: Bool = false, progress: ProgressSink?) async throws -> SyncPlan {
+    private func analyzeUntrackedTargetLocked(target proposed: PublishTarget, persist: Bool, repositories: [RepositoryRecord], baseline: ReceiveBaseline? = nil,
+                                              snapshot: Bool = false, progress: ProgressSink?) async throws -> SyncPlan {
         // A new or updated pending target (persist == true) is saved only after the preflight,
         // donor and remote-ref checks pass; blocked or failed previews leave no target row behind.
         let target = proposed
@@ -386,6 +391,7 @@ extension BridgeEngine {
             if let cp = try await store.checkpoint(sibling.id) {
                 let baseline = try await store.epoch(cp.epochID)
                 if baseline.targetID == sibling.id, baseline.repositoryID == target.repositoryID,
+                   baseline.sourceRef == sibling.sourceRef, baseline.targetRef == sibling.targetRef,
                    (try? TargetURL.normalized(baseline.url)) == normalizedURL {
                     confirmedCandidates.append((sibling, cp, baseline))
                 }
@@ -414,14 +420,11 @@ extension BridgeEngine {
         if existingLocalOID == nil {
             try await validateNewLocalBranch(target.sourceRef, existing: Set(localHeads.keys))
         }
-        let newestBaseline = present.sorted { $0.checkpoint.updated > $1.checkpoint.updated }[0].baseline
-        let compatibleSiblings = present.filter { $0.baseline.rules.hasSameExportIdentity(as: newestBaseline.rules) }
-
         var preflightScope = repositories
         if let idx = preflightScope.firstIndex(where: { $0.id == target.repositoryID }), localHeads[preflightScope[idx].sourceRef] == nil {
-            preflightScope[idx].sourceRef = compatibleSiblings[0].target.sourceRef
+            preflightScope[idx].sourceRef = present[0].target.sourceRef
         }
-        for entry in compatibleSiblings where !preflightScope.contains(where: { $0.id == target.repositoryID && $0.sourceRef == entry.target.sourceRef }) {
+        for entry in present where !preflightScope.contains(where: { $0.id == target.repositoryID && $0.sourceRef == entry.target.sourceRef }) {
             var siblingRepo = repository
             siblingRepo.sourceRef = entry.target.sourceRef
             preflightScope.append(siblingRepo)
@@ -446,7 +449,7 @@ extension BridgeEngine {
             log.emit(ProgressEvent(taskID: id, stage: "隔离源快照", message: "只复制基准分支与目标分支的历史，并核对已确认映射基线"))
             let format = try await rawRepoGit.text(["rev-parse", "--show-object-format"])
             try await ensureBare(sourcePath, format: format)
-            var copiedRefs = Set(compatibleSiblings.map(\.target.sourceRef))
+            var copiedRefs = Set(present.map(\.target.sourceRef))
             if existingLocalOID != nil { copiedRefs.insert(target.sourceRef) }
             let copied = copiedRefs.sorted()
             func scratchHead(_ ref: String) -> String { scratch + "/heads/" + String(ref.dropFirst("refs/heads/".count)) }
@@ -457,9 +460,8 @@ extension BridgeEngine {
                 }
             }
 
-            var verifiedSources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)] = []
-            var donors: [(target: PublishTarget, checkpoint: SyncCheckpoint, baseline: MappingEpoch)] = []
-            for entry in compatibleSiblings {
+            var donors: [(choice: ReceiveBaseline, checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient)] = []
+            for entry in present {
                 let siblingLocalHead = localHeads[entry.target.sourceRef]!
                 var skipReason: String?
                 do {
@@ -482,12 +484,9 @@ extension BridgeEngine {
                 guard try await siblingPublishGit.oid(entry.checkpoint.remoteHead) == entry.checkpoint.remoteHead else {
                     throw BridgeError.mapping("基准分支已确认发布对象缺失，请恢复完整同步备份")
                 }
-                verifiedSources.append((entry.checkpoint, entry.baseline, siblingPublishGit))
-                donors.append(entry)
+                donors.append((ReceiveBaseline(target: entry.target, checkpoint: entry.checkpoint), entry.checkpoint, entry.baseline, siblingPublishGit))
             }
             guard !donors.isEmpty else { throw noConfirmedBaseline() }
-            let referenceBaseline = donors.sorted { $0.checkpoint.updated > $1.checkpoint.updated }[0].baseline
-            let donorHeads = donors.map { localHeads[$0.target.sourceRef]! }
 
             log.emit(ProgressEvent(taskID: id, stage: "准备认证", message: "读取此目标的 SSH / credential profile"))
             let auth = try await ssh.prepare(target: target, source: repository, runner: runner)
@@ -496,13 +495,34 @@ extension BridgeEngine {
             guard let remote = try await fetchRemoteHead(target, git: remoteGit, ref: scratch + "/observed") else {
                 throw BridgeError.stale("远端分支 \(target.targetBranch) 已不存在")
             }
-            if persist {
-                try await store.saveTarget(target)
-                var task = try await store.task(id); task.targetID = target.id; try await store.saveTask(task)
+            var sources: [(checkpoint: SyncCheckpoint, baseline: MappingEpoch, git: GitClient, sharedHeads: [String])] = []
+            var choices: [ReceiveBaseline] = []
+            donors.sort { lhs, rhs in
+                let left = lhs.choice, right = rhs.choice
+                if (left == baseline) != (right == baseline) { return left == baseline }
+                return (left.sourceRef, left.remoteRef, left.id.uuidString) < (right.sourceRef, right.remoteRef, right.id.uuidString)
             }
-
-            for entry in verifiedSources {
-                _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", entry.git.path, "\(entry.checkpoint.remoteHead):refs/bridge/donor-remote/\(entry.baseline.id.uuidString)"])
+            for entry in donors {
+                _ = try await source.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", entry.git.path, "\(entry.checkpoint.remoteHead):\(scratch)/donor/\(entry.baseline.id.uuidString)"])
+                let bases = try await source.run(["merge-base", "--all", entry.checkpoint.remoteHead, remote])
+                if bases.exitCode == 1 { continue }
+                let shared = try bases.checked().text.split(separator: "\n").map(String.init)
+                for head in shared { try ObjectID.validate(head) }
+                sources.append((entry.checkpoint, entry.baseline, entry.git, shared))
+                choices.append(entry.choice)
+            }
+            if let baseline, choices.first != baseline {
+                throw BridgeError.stale("所选本机基线已变化或不再属于该远端分支的已确认历史，请重新检查并选择基线")
+            }
+            guard let referenceBaseline = sources.first?.baseline else {
+                throw BridgeError.mapping("远端分支与本机已发布历史没有共同映射基线，停止自动接入")
+            }
+            let compatible = sources.indices.filter { sources[$0].baseline.rules.hasSameExportIdentity(as: referenceBaseline.rules) }
+            if compatible.count != sources.count {
+                // A new branch must inherit one confirmed export identity, even during a partial migration.
+                guard baseline != nil else { throw BridgeError.ambiguousReceiveBaseline(choices) }
+                sources = compatible.map { sources[$0] }
+                choices = compatible.map { choices[$0] }
             }
             var desired = target
             if !referenceBaseline.rules.hasSameExportIdentity(as: target.rules) {
@@ -513,32 +533,31 @@ extension BridgeEngine {
                 desired.rules.coAuthors = referenceBaseline.rules.coAuthors
             }
             let rewriter = HistoryRewriteEngine(store: store)
-            // The branch B started the new one from goes first; a donor whose maps disagree with it is skipped.
-            let order = try await donorPriority(donors.map { ($0.checkpoint.remoteHead, $0.checkpoint.updated, $0.target.targetRef) }, newHead: remote, git: source)
-            let ordered = order.map { verifiedSources[$0] }, orderedDonors = order.map { donors[$0] }
             let collected = try await rewriter.collectCrossBranchConfirmedMappings(
-                from: ordered, repositoryID: target.repositoryID, url: desired.url, rules: desired.rules,
-                localBranchHeads: donorHeads + (existingLocalOID.map { [$0] } ?? []), sourceGit: source)
+                from: sources, repositoryID: target.repositoryID, url: desired.url, rules: desired.rules,
+                localBranchHeads: choices.map { localHeads[$0.sourceRef]! }, sourceGit: source, preferFirst: baseline != nil)
+            if !collected.ambiguous.isEmpty {
+                throw BridgeError.ambiguousReceiveBaseline(collected.ambiguous.sorted().map { choices[$0] })
+            }
             let inherited = collected.mappings
-            if let winner = collected.kept.first {
-                for index in collected.skipped {
-                    let reason = "\(orderedDonors[index].target.sourceBranch)：与 \(orderedDonors[winner].target.sourceBranch) 的同步记录不一致，本次以 \(orderedDonors[winner].target.sourceBranch) 为准"
-                    skipped.append(reason)
+            if let baseline {
+                let kept = Set(collected.kept)
+                for (index, choice) in choices.enumerated() where !kept.contains(index) {
+                    let reason = "\(choice.sourceRef)：同步记录冲突，本次按所选本机基线 \(baseline.sourceRef) 恢复"
                     log.emit(ProgressEvent(taskID: id, stage: "跳过基准分支", message: reason))
                 }
             }
-            verifiedSources = collected.kept.map { ordered[$0] }
-            donors = collected.kept.map { orderedDonors[$0] }
-            let excludingRemoteHeads = Array(Set(verifiedSources.map { $0.checkpoint.remoteHead })).sorted()
+            let excludingRemoteHeads = Array(Set(collected.kept.flatMap { sources[$0].sharedHeads })).sorted()
+            if persist {
+                try await store.saveTarget(target)
+                var task = try await store.task(id); task.targetID = target.id; try await store.saveTask(task)
+            }
             let walk = Set(try await GitObjects.commits(remote, excludingMany: excludingRemoteHeads, in: source))
             let epoch = try await untrackedMappingEpoch(target: target, desired: desired, inherited: inherited, walk: walk)
             let destinationPublishPath = publishURL(target, epochID: epoch.id)
             try await ensureBare(destinationPublishPath, format: format)
             let publish = managedGit(destinationPublishPath, authentication: auth)
             // Store the published objects before saving the maps that reference them.
-            for entry in verifiedSources {
-                _ = try await publish.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", entry.git.path, "\(entry.checkpoint.remoteHead):refs/bridge/donor/\(entry.baseline.id.uuidString)"])
-            }
             _ = try await publish.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", sourcePath.path, "+\(scratch)/observed:refs/bridge/observed"])
             guard try await publish.oid("refs/bridge/observed") == remote else { throw BridgeError.stale("远端在查询后发生变化，请重新生成计划") }
             _ = try await source.checked(["update-ref", "refs/bridge/remote/\(target.id.uuidString)/\(epoch.id.uuidString)", remote])
@@ -558,18 +577,12 @@ extension BridgeEngine {
             let reverseMap = Dictionary(uniqueKeysWithValues: allMappings.map { ($0.published, $0) })
             var bestForkRemoteOID: String?
             var bestDistance = Int.max
-            for donorHead in excludingRemoteHeads {
-                let mbResult = try await publish.run(["merge-base", donorHead, remote])
-                if mbResult.exitCode == 0, !mbResult.text.isEmpty {
-                    let mb = mbResult.text
-                    try ObjectID.validate(mb)
-                    if reverseMap[mb] != nil {
-                        let dist = Int(try await publish.text(["rev-list", "--count", "\(mb)..\(remote)"])) ?? Int.max
-                        if dist < bestDistance {
-                            bestDistance = dist
-                            bestForkRemoteOID = mb
-                        }
-                    }
+            let comparisonForks = baseline == nil ? excludingRemoteHeads : sources[0].sharedHeads.sorted()
+            for fork in comparisonForks {
+                let distance = Int(try await publish.text(["rev-list", "--count", "\(fork)..\(remote)"])) ?? Int.max
+                if distance < bestDistance {
+                    bestDistance = distance
+                    bestForkRemoteOID = fork
                 }
             }
             guard let forkRemoteOID = bestForkRemoteOID, let forkMapping = reverseMap[forkRemoteOID] else {

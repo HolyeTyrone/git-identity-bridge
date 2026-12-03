@@ -11,9 +11,10 @@ public struct BranchHandoffStatus: Codable, Hashable, Sendable {
     public var targetRef: String
     public var state: BranchHandoffState
     /// The remote OID the check saw; a batch receive analyses exactly this snapshot.
-    public var remoteHead: String? = nil
-    init(_ target: PublishTarget, _ state: BranchHandoffState) {
+    public var remoteHead: String?
+    init(_ target: PublishTarget, _ state: BranchHandoffState, remoteHead: String? = nil) {
         targetID = target.id; sourceRef = target.sourceRef; targetRef = target.targetRef; self.state = state
+        self.remoteHead = remoteHead
     }
 }
 
@@ -135,10 +136,7 @@ extension BridgeEngine {
                 if remote[target.targetRef] == nil { status.branches.append(BranchHandoffStatus(target, .notPublished)) }
                 continue
             }
-            let state = await branchState(target, checkpoint: checkpoint, local: heads[target.sourceRef], remote: remote[target.targetRef], source: source, auth: auth)
-            var branch = BranchHandoffStatus(target, state)
-            branch.remoteHead = remote[target.targetRef]
-            status.branches.append(branch)
+            status.branches.append(await branchStatus(target, checkpoint: checkpoint, local: heads[target.sourceRef], remote: remote[target.targetRef], source: source, auth: auth))
         }
         status.newRemoteBranches = remote.keys.filter { !baselined.contains($0) && !binding.ignoredRemoteBranches.contains($0) }.sorted()
         if binding.branchMode == .all {
@@ -147,40 +145,42 @@ extension BridgeEngine {
         return status
     }
 
-    private func branchState(_ target: PublishTarget, checkpoint: SyncCheckpoint, local: String?, remote: String?, source: GitClient, auth: PreparedAuthentication) async -> BranchHandoffState {
-        guard let local else { return .localDeleted }
+    private func branchStatus(_ target: PublishTarget, checkpoint: SyncCheckpoint, local: String?, remote: String?, source: GitClient, auth: PreparedAuthentication) async -> BranchHandoffStatus {
+        guard let local else { return BranchHandoffStatus(target, .localDeleted, remoteHead: remote) }
         do {
             for anchor in Set([checkpoint.canonicalAnchor, checkpoint.localHeadAtSync]) {
-                guard (try? await source.isAncestor(anchor, local)) == true else { return .localRewritten }
+                guard (try? await source.isAncestor(anchor, local)) == true else { return BranchHandoffStatus(target, .localRewritten, remoteHead: remote) }
             }
             // From the anchor, so a merge made while receiving still counts as waiting to be sent.
             let localCount = Int(try await source.text(["rev-list", "--count", "\(checkpoint.canonicalAnchor)..\(local)"])) ?? 0
-            guard let remote else { return .remoteDeleted }
+            guard var observed = remote else { return BranchHandoffStatus(target, .remoteDeleted) }
             var remoteCount = 0
-            if remote != checkpoint.remoteHead {
+            if observed != checkpoint.remoteHead {
                 let publish = managedGit(publishURL(target, epochID: checkpoint.epochID), authentication: auth)
                 let ref = "refs/bridge/status/\(UUID().uuidString)"
-                _ = try await publish.checked(["fetch", "--no-tags", "--no-write-fetch-head", "--", target.url, "+\(target.targetRef):\(ref)"], timeout: 180)
-                var descendant = false
+                let fetched: String?
                 do {
-                    if let fetched = try await publish.oid(ref), try await publish.isAncestor(checkpoint.remoteHead, fetched) {
-                        descendant = true
-                        remoteCount = Int(try await publish.text(["rev-list", "--count", "\(checkpoint.remoteHead)..\(fetched)"])) ?? 0
-                    }
+                    fetched = try await fetchRemoteHead(target, git: publish, ref: ref)
                 } catch {
                     _ = try? await publish.run(["update-ref", "-d", ref]); throw error
                 }
                 _ = try? await publish.run(["update-ref", "-d", ref])
-                guard descendant else { return .remoteRewritten }
+                guard let fetched else { return BranchHandoffStatus(target, .remoteDeleted) }
+                observed = fetched
+                guard try await publish.isAncestor(checkpoint.remoteHead, observed) else {
+                    return BranchHandoffStatus(target, .remoteRewritten, remoteHead: observed)
+                }
+                remoteCount = Int(try await publish.text(["rev-list", "--count", "\(checkpoint.remoteHead)..\(observed)"])) ?? 0
             }
-            switch (remoteCount, localCount) {
-            case (0, 0): return .synced
-            case (_, 0): return .remoteAhead(remoteCount)
-            case (0, _): return .localAhead(localCount)
-            default: return .diverged(remote: remoteCount, local: localCount)
+            let state: BranchHandoffState = switch (remoteCount, localCount) {
+            case (0, 0): .synced
+            case (_, 0): .remoteAhead(remoteCount)
+            case (0, _): .localAhead(localCount)
+            default: .diverged(remote: remoteCount, local: localCount)
             }
+            return BranchHandoffStatus(target, state, remoteHead: observed)
         } catch {
-            return .error(Redactor.clean(error.localizedDescription))
+            return BranchHandoffStatus(target, .error(Redactor.clean(error.localizedDescription)))
         }
     }
 }
