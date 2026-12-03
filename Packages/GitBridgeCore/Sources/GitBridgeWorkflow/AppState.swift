@@ -14,7 +14,7 @@ public enum SheetRoute: Identifiable {
     case newProject
     case editProject(UUID)
     /// After saving, continue to the handoff settings of `then`.
-    case addPeer(then: HandoffScope?)
+    case addPeer(then: HandoffScope?, thenSend: Bool = false)
     case handoffSettings(HandoffScope, peerID: UUID, thenSend: Bool)
     case receive(ReceiveFlow)
     case send(SendFlow)
@@ -43,6 +43,7 @@ public final class AppState {
     /// The repository detail page shown over the scope overview.
     public var detailRepositoryID: UUID?
     public var sheet: SheetRoute?
+    public var welcomeDismissed = false
     public private(set) var ready = false
     public private(set) var rootPath: String
     @ObservationIgnored private let defaults: UserDefaults
@@ -87,7 +88,7 @@ public final class AppState {
         self.library = library; self.tasks = tasks
         handoff = HandoffController(library: library, tasks: tasks)
         rootPath = engine.root.path
-        selection = nil; detailRepositoryID = nil; sheet = nil; ready = false
+        selection = nil; detailRepositoryID = nil; sheet = nil; welcomeDismissed = false; ready = false
         await bootstrap()
     }
 
@@ -139,7 +140,7 @@ public final class AppState {
     /// No peer → add one; peer without a binding in this scope → handoff settings first; else the flow.
     private func route(send: Bool, replacing: Set<UUID>) {
         guard let scope = currentScope else { return }
-        guard let peerID = peerID(for: scope) else { sheet = .addPeer(then: scope); return }
+        guard let peerID = peerID(for: scope) else { sheet = .addPeer(then: scope, thenSend: send); return }
         let members = Set(library.repositories(in: scope).map(\.id))
         let bound = library.peers.first { $0.id == peerID }?.bindings.contains { members.contains($0.repositoryID) } ?? false
         guard bound else { sheet = .handoffSettings(scope, peerID: peerID, thenSend: send); return }

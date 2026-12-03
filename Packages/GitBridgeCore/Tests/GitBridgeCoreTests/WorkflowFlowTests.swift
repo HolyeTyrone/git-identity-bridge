@@ -135,6 +135,24 @@ final class WorkflowFlowTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try String(contentsOf: f.source.appendingPathComponent("same.txt"), encoding: .utf8), "resolved\n")
     }
 
+    @MainActor func testReceiveSkipConflictItemRemovesItAndRestoresOnRecheck() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, repos) = try await f.handedOffProject(extra: ["工具 仓库"])
+        try await f.collaboratorCommit(repos[0], file: "same.txt", content: "remote\n")
+        _ = try await f.commit(at: f.source, file: "same.txt", content: "local\n")
+        try await f.collaboratorCommit(repos[1], file: "ok.txt", content: "ok\n")
+        let (flow, _) = try await receive(f, project, peer)
+        XCTAssertEqual(flow.batch?.items.count, 2)
+        let conflicting = try XCTUnwrap(flow.batch?.items.first { $0.repositoryID == repos[0].id })
+        flow.skipItem(conflicting)
+        XCTAssertEqual(flow.batch?.items.map(\.repositoryID), [repos[1].id])
+        XCTAssertEqual(flow.confirmCount, 1)
+        await flow.changeRestore(repos[1].id, to: .preserve)
+        XCTAssertEqual(flow.batch?.items.map(\.repositoryID), [repos[1].id], "重查其他仓库后，已跳过的冲突分支仍保持跳过")
+        await flow.start()
+        XCTAssertEqual(flow.batch?.items.count, 2, "显式重新检查后，恢复显示被跳过的冲突分支")
+    }
+
     @MainActor func testApplyAfterSourceChangedFailsOnlyThatRepository() async throws {
         let f = try await GitFixture.make()
         let (project, peer, repos) = try await f.handedOffProject(extra: ["工具 仓库"])
@@ -266,9 +284,13 @@ final class WorkflowFlowTests: XCTestCase, @unchecked Sendable {
         try await state.library.reload()
         let scope = HandoffScope.repository(f.repository.id)
         state.selection = .repository(f.repository.id)
+        state.startReceive()
+        guard case .addPeer(let receiveThen, let receiveThenSend)? = state.sheet else { return XCTFail("\(String(describing: state.sheet))") }
+        XCTAssertEqual(receiveThen, scope); XCTAssertFalse(receiveThenSend)
+        state.sheet = nil
         state.startSend()
-        guard case .addPeer(let then)? = state.sheet else { return XCTFail("\(String(describing: state.sheet))") }
-        XCTAssertEqual(then, scope)
+        guard case .addPeer(let then, let thenSend)? = state.sheet else { return XCTFail("\(String(describing: state.sheet))") }
+        XCTAssertEqual(then, scope); XCTAssertTrue(thenSend)
         let peer = try await f.makePeer()
         try await state.library.reload()
         state.sheet = nil

@@ -48,6 +48,11 @@ public struct HandoffSettings: Codable, Hashable, Sendable {
         if case .reverseMapping = restore { throw BridgeError.invalid("默认还原方式不能是「按映射反向」，请在单个仓库的高级设置里选择") }
         try Self.validate(restore)
         if let sample = expandURL(repositoryName: "repo") { _ = try TargetURL.parse(sample) }
+        if let user = ssh.cleanHTTPSUsername {
+            guard !user.hasPrefix("-"), !user.contains(where: { $0.isWhitespace || "\0\n\r".contains($0) }) else {
+                throw BridgeError.invalid("HTTPS 用户名不能包含空格、控制字符或以 - 开头")
+            }
+        }
         if ssh.mode == .fixed, ssh.keyPath == nil { throw BridgeError.invalid("固定 SSH key 需要先选择 key") }
     }
     static func validate(_ restore: RestoreMode) throws {

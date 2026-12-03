@@ -16,15 +16,33 @@ struct ReceiveSheet: View {
 
     struct RestoreTarget: Identifiable { var id: UUID }
 
+    private var scopeTitle: String {
+        switch flow.scope {
+        case .project(let id): app.library.projects.first { $0.id == id }?.name ?? "项目"
+        case .repository(let id): app.library.repositories.first { $0.id == id }?.name ?? "仓库"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("从 \(flow.peerName) 取回").font(.title3.weight(.semibold)).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 10)
+            SheetHeader(title: "从 \(flow.peerName) 取回", systemImage: "arrow.down", tone: .incoming, scopePill: scopeTitle) {
+                if flow.phase == .review {
+                    Button { Task { await flow.start() } } label: {
+                        Label("重新检查", systemImage: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .disabled(app.tasks.isBusy)
+                    .accessibilityIdentifier("receive-review-recheck")
+                }
+            }
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            footer.padding(16)
+            footer
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .background(.bar)
         }
-        .frame(minWidth: 860, minHeight: 640)
+        .frame(minWidth: 860, minHeight: 650)
         .interactiveDismissDisabled(flow.phase == .running || flow.phase == .checking)
         .sheet(item: $restoreTarget) { target in RestorePanel(flow: flow, repositoryID: target.id) }
     }
@@ -34,8 +52,10 @@ struct ReceiveSheet: View {
 
     @ViewBuilder private var content: some View {
         switch flow.phase {
-        case .checking, .running:
-            ProgressPanel(tasks: app.tasks)
+        case .checking:
+            ProgressPanel(tasks: app.tasks, steps: ["预检工作区", "隔离预演", "合入本机"], activeStep: 1)
+        case .running:
+            ProgressPanel(tasks: app.tasks, steps: ["预检工作区", "隔离预演", "合入本机"], activeStep: 2)
         case .blocked:
             ScrollView {
                 BlockedList(issues: flow.batch?.blocked ?? [], library: app.library,
@@ -47,11 +67,14 @@ struct ReceiveSheet: View {
         case .done:
             results
         case .failed(let message):
-            VStack(spacing: 12) {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
-                Button("重新检查") { Task { await flow.start() } }.accessibilityIdentifier("receive-recheck")
+            VStack(spacing: 14) {
+                ToneIconBadge(systemImage: "exclamationmark.triangle", tone: .danger, size: 40)
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+                Button("重新检查") { Task { await flow.start() } }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("receive-recheck")
             }
-            .padding(24)
+            .padding(28)
         }
     }
 
@@ -72,28 +95,32 @@ struct ReceiveSheet: View {
         let failed = items.filter { $0.failure != nil }.count
         let waiting = items.count - ready - failed
         if !items.isEmpty {
-            HStack(spacing: 16) {
-                Label("\(ready) 个分支可以合入", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                if waiting > 0 { Label("\(waiting) 个要先处理冲突", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange) }
-                if failed > 0 { Label("\(failed) 个暂时不能取回", systemImage: "xmark.circle.fill").foregroundStyle(.red) }
+            HStack(spacing: 8) {
+                StatusCapsule(Pill("\(ready) 个分支可以合入", .success), icon: "checkmark")
+                if waiting > 0 { StatusCapsule(Pill("\(waiting) 个有冲突", .danger), icon: "exclamationmark.triangle") }
+                if failed > 0 { StatusCapsule(Pill("\(failed) 个暂时不能取回", .warning), icon: "xmark") }
             }
-            .font(.callout)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("receive-summary")
         }
     }
 
     private var review: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 ErrorLine(text: app.tasks.lastError)
                 let items = flow.batch?.items ?? []
                 summary(items)
-                if items.isEmpty && deletedTargets.isEmpty { Text("\(flow.peerName) 上没有新内容").foregroundStyle(.secondary) }
+                if items.isEmpty && deletedTargets.isEmpty {
+                    ContentUnavailableView("\(flow.peerName) 上没有新内容", systemImage: "checkmark.circle")
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                }
                 ForEach(repositoryOrder(items), id: \.self) { repositoryID in
                     let group = items.filter { $0.repositoryID == repositoryID }
+                    let hasIssue = group.contains { $0.failure != nil || flow.plans[$0.planID ?? UUID()]?.outcome == .conflicts }
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder").foregroundStyle(.secondary)
+                        HStack(spacing: 7) {
+                            ToneIconBadge(systemImage: "folder", tone: hasIssue ? .warning : .incoming, size: 22)
                             Text(name(repositoryID)).font(.headline)
                             Text("\(group.count) 个分支").font(.caption).foregroundStyle(.secondary)
                         }
@@ -104,37 +131,62 @@ struct ReceiveSheet: View {
                     }
                 }
                 ForEach(deletedTargets, id: \.id) { target in
-                    HStack {
-                        Text("\(name(target.repositoryID))：\(flow.peerName) 上已删除 \(Presentation.branch(target.targetRef))").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("停止交接") { Task { await flow.stopHandoff(target.id) } }
-                            .accessibilityIdentifier("receive-stop-\(name(target.repositoryID))-\(Presentation.branch(target.sourceRef))")
+                    Card(tone: .subtle, padding: 11) {
+                        HStack {
+                            Text("\(name(target.repositoryID)) · \(flow.peerName) 上已删除 \(Presentation.branch(target.targetRef))")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("停止交接") { Task { await flow.stopHandoff(target.id) } }
+                                .controlSize(.small)
+                                .accessibilityIdentifier("receive-stop-\(name(target.repositoryID))-\(Presentation.branch(target.sourceRef))")
+                        }
                     }
-                    .padding(12)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                 }
                 let unchanged = (flow.batch?.unchangedRepositoryIDs ?? []).map(name).filter { !$0.isEmpty }
-                if !unchanged.isEmpty { Text("\(unchanged.joined(separator: "、")) 无新内容").foregroundStyle(.secondary) }
+                if !unchanged.isEmpty {
+                    Label("\(unchanged.joined(separator: "、")) 无新内容", systemImage: "checkmark")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(20)
         }
     }
 
     private var results: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(flow.results) { result in
-                    Card {
-                        HStack {
-                            Image(systemName: result.state == .applied ? "checkmark.circle" : "exclamationmark.triangle")
-                                .foregroundStyle(result.state == .applied ? Color.green : Color.orange)
-                            Text(name(result.repositoryID))
-                            Text(Presentation.branch(result.localRef)).font(.body.monospaced())
-                            Spacer()
-                            Text(label(result)).foregroundStyle(.secondary)
+        let applied = flow.results.filter { $0.state == .applied }
+        let appliedRepos = Set(applied.map(\.repositoryID)).count
+        let allOK = !flow.results.isEmpty && applied.count == flow.results.count
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Card(tone: allOK ? .success : .warning) {
+                    HStack(spacing: 12) {
+                        ToneIconBadge(systemImage: allOK ? "checkmark" : "exclamationmark.triangle", tone: allOK ? .success : .warning, size: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(allOK ? "已合入 \(appliedRepos) 个仓库 · \(applied.count) 个分支" : "合入完成 · \(applied.count)/\(flow.results.count) 成功")
+                                .font(.headline)
+                            Text(allOK ? "合入前恢复备份已保存" : "部分分支需要处理")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        if result.state != .applied { Text(result.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                        if result.state == .failed || result.state == .needsRecovery { Button("去任务与恢复", action: openTasks) }
+                    }
+                }
+                ForEach(flow.results) { result in
+                    Card(tone: result.state == .applied ? .plain : .warning) {
+                        HStack(spacing: 9) {
+                            Image(systemName: result.state == .applied ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(result.state == .applied ? Color.green : Color.orange)
+                            Text(name(result.repositoryID)).fontWeight(.medium)
+                            BranchChip(name: Presentation.branch(result.localRef))
+                            Spacer()
+                            StatusCapsule(Pill(label(result), result.state == .applied ? .incoming : .warning))
+                        }
+                        if result.state != .applied {
+                            Text(result.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if result.state == .failed || result.state == .needsRecovery {
+                            Button("去任务与恢复", action: openTasks).controlSize(.small)
+                        }
                     }
                 }
             }
@@ -163,7 +215,10 @@ struct ReceiveSheet: View {
             Spacer()
             switch flow.phase {
             case .done:
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("receive-done")
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("receive-done")
             case .checking, .running:
                 Button("取消") { app.tasks.cancel() }
             default:
@@ -194,63 +249,93 @@ struct ReceiveItemCard: View {
 
     private var plan: SyncPlan? { item.planID.flatMap { flow.plans[$0] } }
     private var branch: String { Presentation.branch(item.localRef) }
+    private var cardTone: CardTone {
+        if item.failure != nil { return .warning }
+        if plan?.outcome == .conflicts { return .danger }
+        return .plain
+    }
 
     var body: some View {
-        Card {
+        Card(tone: cardTone) {
             if let failure = item.failure {
                 let explained = Presentation.receiveFailure(failure, peerName: flow.peerName)
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(Presentation.branch(item.remoteRef)) 暂时不能取回").font(.headline)
-                        Text(explained.cause)
-                        Text(explained.advice).font(.callout).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 11) {
+                    ToneIconBadge(systemImage: "exclamationmark.triangle", tone: .warning, size: 28)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            BranchChip(name: Presentation.branch(item.remoteRef))
+                            StatusCapsule(Pill("暂时不能取回", .warning))
+                        }
+                        Text(explained.cause).font(.callout.weight(.medium))
+                        Text(explained.advice).font(.caption).foregroundStyle(.secondary)
                         DisclosureGroup("技术细节") {
                             Text(failure).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.caption)
                     }
                     Spacer()
-                    Button("任务与恢复", action: openTasks)
+                    Button("任务与恢复", action: openTasks).controlSize(.small)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("receive-failure-\(name)-\(Presentation.branch(item.remoteRef))")
             } else if let plan {
                 header(plan)
                 commits(plan)
-                HStack(spacing: 6) {
-                    let restore = restoreText(plan)
-                    Text("作者还原：\(restore.short)").font(.callout).help(restore.full)
-                    Button("修改", action: onRestore).buttonStyle(.link).accessibilityIdentifier("receive-restore-\(name)")
+                let restore = Presentation.restoreSummary(plan.restore)
+                HStack(spacing: 14) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person").foregroundStyle(.secondary).font(.caption)
+                        Text(restore.short).font(.callout).help(restore.full)
+                        Button("修改", action: onRestore)
+                            .buttonStyle(.link)
+                            .font(.callout)
+                            .accessibilityIdentifier("receive-restore-\(name)")
+                    }
+                    files(plan)
                 }
-                files(plan)
-                if !item.isNewBranch && plan.sourceSnapshot.branch.map(Presentation.branch) != branch {
-                    Text("\(branch) 未检出，只更新分支").font(.caption).foregroundStyle(.secondary)
+                ForEach(restore.coAuthors) { line in
+                    Text(line.text)
+                        .font(.caption)
+                        .foregroundStyle(line.tone == .warning ? .orange : .secondary)
+                        .help(line.detail)
+                }
+                HStack(spacing: 12) {
+                    if plan.outcome == .mergeReady {
+                        Label("合并提交作者 · \(plan.mergeAuthor.name)", systemImage: "arrow.triangle.merge")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help(plan.mergeAuthor.display)
+                    }
+                    if !item.isNewBranch && plan.sourceSnapshot.branch.map(Presentation.branch) != branch {
+                        Label("\(branch) 未检出，仅更新分支", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if plan.outcome == .conflicts { conflicts(plan) }
             }
-        }
-        .overlay {
-            if item.failure != nil { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.5)) }
         }
         .alert("改本机分支名", isPresented: $renaming) {
             TextField("分支名", text: $newName)
             Button("改名") { let value = newName; Task { await flow.rename(item, to: value) } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("\(flow.peerName) 上的 \(Presentation.branch(item.remoteRef)) 将在本机建为这个分支")
+            Text("\(flow.peerName) · \(Presentation.branch(item.remoteRef))")
         }
     }
 
     private func header(_ plan: SyncPlan) -> some View {
         HStack(spacing: 8) {
-            Toggle("", isOn: Binding(get: { flow.selection.contains(item.id) && flow.isApplicable(item) },
-                                     set: { if $0 { flow.selection.insert(item.id) } else { flow.selection.remove(item.id) } }))
-                .labelsHidden().toggleStyle(.checkbox)
-                .disabled(!flow.isApplicable(item))
-                .accessibilityIdentifier("receive-select-\(name)-\(branch)")
-            Text(item.isNewBranch && Presentation.branch(item.remoteRef) != branch ? "\(Presentation.branch(item.remoteRef)) → \(branch)" : branch)
-                .font(.body.monospaced().weight(.semibold))
+            if plan.outcome == .conflicts {
+                ToneIconBadge(systemImage: "exclamationmark.triangle", tone: .danger, size: 22)
+            } else {
+                Toggle("", isOn: Binding(get: { flow.selection.contains(item.id) && flow.isApplicable(item) },
+                                         set: { if $0 { flow.selection.insert(item.id) } else { flow.selection.remove(item.id) } }))
+                    .labelsHidden().toggleStyle(.checkbox)
+                    .disabled(!flow.isApplicable(item))
+                    .accessibilityIdentifier("receive-select-\(name)-\(branch)")
+            }
+            BranchChip(name: item.isNewBranch && Presentation.branch(item.remoteRef) != branch ? "\(Presentation.branch(item.remoteRef)) → \(branch)" : branch)
             StatusCapsule(Presentation.outcome(plan.outcome))
             Spacer()
             if plan.remoteNewCommits > 0 { Text("\(plan.remoteNewCommits) 个新提交").font(.callout).foregroundStyle(.secondary) }
@@ -270,36 +355,40 @@ struct ReceiveItemCard: View {
         if !previews.isEmpty {
             let total = max(plan.remoteNewCommits, previews.count)
             let shown = expanded ? previews : Array(previews.prefix(2))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(shown, id: \.oid) { commit in
-                    HStack {
-                        Text(commit.title).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Circle().fill(Color.secondary.opacity(0.45)).frame(width: 5, height: 5)
+                        Text(commit.title).font(.callout).lineLimit(1)
                         Spacer()
                         Text(Date(timeIntervalSince1970: TimeInterval(commit.timestamp)).formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if total > shown.count {
-                    if expanded { Text("其余 \(total - shown.count) 个未列出").font(.caption).foregroundStyle(.secondary) }
-                    else { Button("还有 \(total - shown.count) 个") { expanded = true }.buttonStyle(.link) }
+                    if expanded {
+                        Text("其余 \(total - shown.count) 个未列出").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("还有 \(total - shown.count) 个") { expanded = true }.buttonStyle(.link).font(.caption)
+                    }
                 }
             }
-            .padding(.leading, 26)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
         }
-    }
-
-    private func restoreText(_ plan: SyncPlan) -> (short: String, full: String) {
-        let changes = (plan.restore.identityPreview ?? []).filter(\.changed)
-        guard let change = changes.first(where: { $0.role == .author }) ?? changes.first, let from = change.from, let to = change.to else { return ("保留原样", "保留原样") }
-        return ("\(from.name) → \(to.name)", "\(from.display) → \(to.display)")
     }
 
     @ViewBuilder private func files(_ plan: SyncPlan) -> some View {
         let changes = plan.remoteChanges ?? []
         if !changes.isEmpty || !plan.changedFiles.isEmpty {
             HStack(spacing: 6) {
-                Text("文件：\(summary(changes, fallback: plan.changedFiles.count))").font(.callout).foregroundStyle(.secondary)
-                Button("查看差异") { openWindow(value: plan.id) }.buttonStyle(.link).accessibilityIdentifier("receive-diff-\(name)-\(branch)")
+                Image(systemName: "doc").foregroundStyle(.secondary).font(.caption)
+                Text(summary(changes, fallback: plan.changedFiles.count)).font(.callout).foregroundStyle(.secondary)
+                Button("查看差异") { openWindow(value: plan.id) }
+                    .buttonStyle(.link)
+                    .font(.callout)
+                    .accessibilityIdentifier("receive-diff-\(name)-\(branch)")
             }
         }
     }
@@ -317,19 +406,35 @@ struct ReceiveItemCard: View {
 
     private func conflicts(_ plan: SyncPlan) -> some View {
         let path = app.engine.isolatedMergeDirectory(planID: plan.id).path
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("冲突文件").font(.caption.weight(.semibold))
-            ForEach(plan.conflicts, id: \.self) { Text($0).font(.caption.monospaced()) }
-            Text("在隔离副本中解决并 git add，原仓库不受影响：").font(.caption).foregroundStyle(.secondary)
-            Text(path).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("receive-isolated-path-\(name)")
-            HStack {
+        return VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(plan.conflicts, id: \.self) { file in
+                    HStack(spacing: 6) {
+                        Text("!").font(.caption.monospaced().bold()).foregroundStyle(.red)
+                        Text(file).font(.caption.monospaced()).foregroundStyle(.red)
+                    }
+                }
+                Text(path)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("receive-isolated-path-\(name)")
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            HStack(spacing: 8) {
                 Button("打开隔离副本") { AppActions.open(URL(fileURLWithPath: path)) }
-                Button("我已解决") { Task { await flow.markResolved(item) } }.accessibilityIdentifier("receive-resolved-\(name)")
-                Button("本次跳过") { flow.selection.remove(item.id) }
+                    .controlSize(.small)
+                    .help("在隔离副本中解决冲突并执行 git add，原仓库不受影响")
+                Button("我已解决") { Task { await flow.markResolved(item) } }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("receive-resolved-\(name)")
+                Button("本次跳过") { flow.skipItem(item) }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("receive-skip-conflict-\(name)-\(branch)")
             }
         }
-        .padding(10)
-        .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -356,6 +461,7 @@ struct RestorePanel: View {
                     Task { await flow.changeRestore(repositoryID, to: mode) }
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
                 .disabled(!loaded)
                 .accessibilityIdentifier("receive-restore-save")
             }

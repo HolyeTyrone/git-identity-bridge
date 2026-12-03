@@ -160,8 +160,13 @@ public struct SSHProfile: Codable, Hashable, Sendable {
     public var keyPath: String?
     public var publicFingerprint: String?
     public var useSystemSSH: Bool
-    public init(mode: Mode = .automatic, keyPath: String? = nil, publicFingerprint: String? = nil, useSystemSSH: Bool = false) {
-        self.mode = mode; self.keyPath = keyPath; self.publicFingerprint = publicFingerprint; self.useSystemSSH = useSystemSSH
+    public var httpsUsername: String?
+    public init(mode: Mode = .automatic, keyPath: String? = nil, publicFingerprint: String? = nil, useSystemSSH: Bool = false, httpsUsername: String? = nil) {
+        self.mode = mode; self.keyPath = keyPath; self.publicFingerprint = publicFingerprint; self.useSystemSSH = useSystemSSH; self.httpsUsername = httpsUsername
+    }
+    public var cleanHTTPSUsername: String? {
+        let trimmed = httpsUsername?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
     public var summary: String { mode == .automatic ? "系统 OpenSSH / agent" : "固定身份：\(publicFingerprint ?? keyPath ?? "未选择")" }
 }

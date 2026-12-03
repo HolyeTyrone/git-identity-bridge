@@ -12,6 +12,11 @@ public enum TargetTransport: Sendable {
     case local(String)
     case ssh(SSHAddress)
     case https(String)
+
+    public var isPlainHTTP: Bool {
+        if case .https(let raw) = self { return raw.lowercased().hasPrefix("http://") }
+        return false
+    }
 }
 
 public enum TargetURL {
@@ -63,6 +68,51 @@ public struct SSHCandidate: Codable, Identifiable, Sendable {
     public var keyPath: String?
     public var source: String
     public var permissions: String?
+
+    /// Short human-readable key name: file stem if on disk, else comment, else short fingerprint.
+    public var displayName: String {
+        if let path = publicPath ?? keyPath {
+            let url = URL(fileURLWithPath: path)
+            let name = url.pathExtension == "pub" ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+            if !name.isEmpty { return name }
+        }
+        return comment ?? shortFingerprint
+    }
+
+    /// Key comment extracted from `ssh-keygen -lf` output (`<bits> SHA256:<hash> <comment> (<ALGO>)`).
+    public var comment: String? {
+        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let fpRange = trimmed.range(of: fingerprint) else { return nil }
+        var rest = String(trimmed[fpRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if let open = rest.lastIndex(of: "("), rest.hasSuffix(")") {
+            rest = String(rest[..<open]).trimmingCharacters(in: .whitespaces)
+        }
+        guard !rest.isEmpty, rest != "no comment", !rest.hasPrefix("/") else { return nil }
+        return rest
+    }
+
+    /// Algorithm badge extracted from `ssh-keygen -lf`, e.g. `ED25519` or `RSA 4096`.
+    public var algorithm: String? {
+        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = trimmed.lastIndex(of: "("), trimmed.hasSuffix(")") else { return nil }
+        let algo = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]).trimmingCharacters(in: .whitespaces)
+        guard !algo.isEmpty else { return nil }
+        let bits = trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init)
+        if algo.uppercased() == "RSA", let bits, Int(bits) != nil { return "RSA \(bits)" }
+        return algo.uppercased()
+    }
+
+    public var shortFingerprint: String {
+        let value = fingerprint
+        guard value.count > 18 else { return value }
+        return "\(value.prefix(12))…\(value.suffix(4))"
+    }
+
+    public func matches(email: String) -> Bool {
+        let target = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty, let comment else { return false }
+        return comment.lowercased().contains(target)
+    }
 }
 
 public struct PreparedAuthentication: Codable, Hashable, Sendable {
@@ -96,8 +146,9 @@ public struct SSHProfileService: Sendable {
     public var sshHelper: String?
     public var askpassHelper: String?
     public var systemConfiguration: String?
-    public init(root: URL, sshHelper: String? = nil, askpassHelper: String? = nil, systemConfiguration: String? = nil) {
-        self.root = root; self.sshHelper = sshHelper; self.askpassHelper = askpassHelper; self.systemConfiguration = systemConfiguration
+    public var gitExecutable: String
+    public init(root: URL, sshHelper: String? = nil, askpassHelper: String? = nil, systemConfiguration: String? = nil, gitExecutable: String = "/usr/bin/git") {
+        self.root = root; self.sshHelper = sshHelper; self.askpassHelper = askpassHelper; self.systemConfiguration = systemConfiguration; self.gitExecutable = gitExecutable
     }
     private func quote(_ value: String) throws -> String {
         guard !value.contains(where: { "\0\n\r".contains($0) }) else { throw BridgeError.invalid("SSH 字段含控制字符") }
@@ -108,19 +159,35 @@ public struct SSHProfileService: Sendable {
         let sshDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
         let files = (try? FileManager.default.contentsOfDirectory(at: sshDirectory, includingPropertiesForKeys: nil)) ?? []
         var result: [SSHCandidate] = []
-        for file in files where file.pathExtension == "pub" {
+        var byFingerprint: [String: Int] = [:]
+        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where file.pathExtension == "pub" {
             let check = try await GitRunner(executable: "/usr/bin/ssh-keygen").run(["-lf", file.path, "-E", "sha256"])
             guard check.exitCode == 0, let fingerprint = fingerprint(in: check.text) else { continue }
             let privatePath = file.deletingPathExtension().path
             let exists = FileManager.default.fileExists(atPath: privatePath)
             let attributes = try? FileManager.default.attributesOfItem(atPath: exists ? privatePath : file.path)
             let permissions = (attributes?[.posixPermissions] as? NSNumber).map { String(format: "%03o", $0.intValue) }
-            result.append(SSHCandidate(fingerprint: fingerprint, description: Redactor.clean(check.text), publicPath: file.path, keyPath: exists ? privatePath : file.path, source: "公钥候选（未认证）", permissions: permissions))
+            let candidate = SSHCandidate(fingerprint: fingerprint, description: Redactor.clean(check.text), publicPath: file.path, keyPath: exists ? privatePath : file.path, source: "~/.ssh 文件", permissions: permissions)
+            if byFingerprint[fingerprint] == nil {
+                byFingerprint[fingerprint] = result.count
+                result.append(candidate)
+            }
         }
         let agent = try await GitRunner(executable: "/usr/bin/ssh-add").run(["-l", "-E", "sha256"])
         if agent.exitCode == 0 {
             for line in agent.text.split(separator: "\n") {
-                if let fingerprint = fingerprint(in: String(line)) { result.append(SSHCandidate(fingerprint: fingerprint, description: Redactor.clean(String(line)), publicPath: nil, keyPath: nil, source: "ssh-agent（未认证）", permissions: nil)) }
+                let text = Redactor.clean(String(line))
+                guard let fingerprint = fingerprint(in: text) else { continue }
+                if let index = byFingerprint[fingerprint] {
+                    result[index].source = "~/.ssh · ssh-agent"
+                    if result[index].comment == nil {
+                        let candidate = SSHCandidate(fingerprint: fingerprint, description: text, publicPath: nil, keyPath: nil, source: "ssh-agent", permissions: nil)
+                        if candidate.comment != nil { result[index].description = text }
+                    }
+                } else {
+                    byFingerprint[fingerprint] = result.count
+                    result.append(SSHCandidate(fingerprint: fingerprint, description: text, publicPath: nil, keyPath: nil, source: "ssh-agent", permissions: nil))
+                }
             }
         }
         return result
@@ -179,7 +246,7 @@ public struct SSHProfileService: Sendable {
         switch try TargetURL.parse(target.url) {
         case .local(let path):
             return PreparedAuthentication(environment: environment, config: [], fingerprint: Codec.digest(Data(path.utf8)), display: ["本地 bare remote；无需认证"])
-        case .https:
+        case .https(let raw):
             let sourceGit = GitClient(path: source.path, runner: runner)
             let configured = try await sourceGit.run(["config", "--null", "--get-all", "credential.helper"]).stdout
             var helpers: [String] = []
@@ -193,7 +260,17 @@ public struct SSHProfileService: Sendable {
                 }
             }
             config.append("credential.helper=osxkeychain")
-            display = ["HTTPS：macOS credential helper / Keychain；SSH key 不适用"]
+            if let username = target.ssh.cleanHTTPSUsername {
+                guard !username.hasPrefix("-"), !username.contains(where: { $0.isWhitespace || "\0\n\r".contains($0) }) else {
+                    throw BridgeError.invalid("HTTPS 用户名无效")
+                }
+                let scopeURL = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                config.append("credential.useHttpPath=true")
+                config.append("credential.\(scopeURL).username=\(username)")
+                display = ["HTTPS · 账号 \(username) · macOS 钥匙串"]
+            } else {
+                display = ["HTTPS · macOS 钥匙串"]
+            }
         case .ssh(let address):
             guard let sshHelper, FileManager.default.isExecutableFile(atPath: sshHelper) else { throw BridgeError.unsupported("随 app 构建的 GitBridgeSSH helper 不可用，请重新构建应用") }
             let override = try await GitClient(path: source.path, runner: runner).run(["config", "--get", "core.sshCommand"]).text
@@ -257,6 +334,53 @@ public struct SSHProfileService: Sendable {
         let file = root.appendingPathComponent("known_hosts")
         let existing = (try? Data(contentsOf: file)) ?? Data()
         try FileSystem.write(existing + Data((plan.publicKeys + "\n").utf8), to: file)
+    }
+
+    // MARK: HTTPS / HTTP macOS Keychain helpers (passwords never enter SQLite, logs or exports)
+
+    private func credentialPayload(url: String, username: String, password: String? = nil) throws -> Data {
+        guard case .https(let raw) = try TargetURL.parse(url),
+              let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host, !host.isEmpty else {
+            throw BridgeError.invalid("仅 HTTP / HTTPS 地址支持钥匙串凭证")
+        }
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty, !user.hasPrefix("-"), !user.contains(where: { $0.isWhitespace || "\0\n\r".contains($0) }) else {
+            throw BridgeError.invalid("用户名不能为空或包含空格与控制字符")
+        }
+        let hostPort = components.port.map { "\(host):\($0)" } ?? host
+        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var lines = ["protocol=\(scheme)", "host=\(hostPort)"]
+        if !path.isEmpty { lines.append("path=\(path)") }
+        lines.append("username=\(user)")
+        if let password {
+            guard !password.isEmpty, !password.contains(where: { "\0\n\r".contains($0) }) else {
+                throw BridgeError.invalid("密码或 Token 不能为空或包含换行")
+            }
+            lines.append("password=\(password)")
+        }
+        return Data((lines.joined(separator: "\n") + "\n\n").utf8)
+    }
+
+    public func hasHTTPSCredential(url: String, username: String) async throws -> Bool {
+        let payload = try credentialPayload(url: url, username: username)
+        let result = try await GitRunner(executable: gitExecutable).run(["credential-osxkeychain", "get"], input: payload, timeout: 15)
+        guard result.exitCode == 0 else { return false }
+        let output = String(decoding: result.stdout, as: UTF8.self)
+        return output.split(separator: "\n").contains { line in
+            line.hasPrefix("password=") && line.count > "password=".count
+        }
+    }
+
+    public func storeHTTPSCredential(url: String, username: String, secret: String) async throws {
+        let payload = try credentialPayload(url: url, username: username, password: secret)
+        _ = try await GitRunner(executable: gitExecutable).run(["credential-osxkeychain", "store"], input: payload, timeout: 15).checked()
+    }
+
+    public func eraseHTTPSCredential(url: String, username: String) async throws {
+        let payload = try credentialPayload(url: url, username: username)
+        _ = try await GitRunner(executable: gitExecutable).run(["credential-osxkeychain", "erase"], input: payload, timeout: 15).checked()
     }
     public func acceptedFingerprints(_ text: String) -> [String] {
         Array(Set(text.split(separator: "\n").filter { $0.hasPrefix("debug1: Server accepts key:") }.compactMap { fingerprint(in: String($0)) })).sorted()

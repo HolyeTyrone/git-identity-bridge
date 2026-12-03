@@ -15,21 +15,24 @@ struct LegacySheet: View {
     private var groups: [LegacyTargetGroup] { app.library.unboundGroups }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("归类旧的发布目标").font(.title3.weight(.semibold))
-            Text("现在按「电脑」组织交接。下面的发布目标来自旧版本，请选择各自属于哪台电脑。归类只记录归属，不改动远端，也不开启新的历史版本。")
-                .font(.callout).foregroundStyle(.secondary)
-            if groups.isEmpty {
-                Text("没有需要归类的发布目标").foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(spacing: 8) { ForEach(groups) { row($0) } }
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "归类旧的发布目标", systemImage: "tray.full", tone: .incoming)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                if groups.isEmpty {
+                    Text("没有需要归类的发布目标").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) { ForEach(groups) { row($0) } }
+                    }
+                    .frame(minHeight: 120, maxHeight: 380)
                 }
-                .frame(minHeight: 120, maxHeight: 380)
+                ErrorLine(text: error)
             }
-            Text("暂不归类的目标仍在仓库详情里，可以随时归类。").font(.caption).foregroundStyle(.secondary)
-            ErrorLine(text: error)
+            .padding(20)
+            Divider()
             HStack {
+                ShieldNote("只记录归属，不改动远端")
                 Spacer()
                 Button("稍后处理") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working).accessibilityIdentifier("legacy-later")
                 Button("归类") { save() }
@@ -37,12 +40,13 @@ struct LegacySheet: View {
                     .disabled(working || app.tasks.isBusy)
                     .accessibilityIdentifier("legacy-save")
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
         .frame(width: 720)
     }
 
-    private func repositoryName(_ id: UUID) -> String { app.library.repositories.first { $0.id == id }?.name ?? "（已移除的仓库）" }
+    private func repositoryName(_ id: UUID) -> String { app.library.repositories.first { $0.id == id }?.name ?? "已移除的仓库" }
 
     /// `legacy-choice-<仓库名>`; a repository with several groups gets the group name appended so each picker stays addressable.
     private func identifier(_ group: LegacyTargetGroup) -> String {

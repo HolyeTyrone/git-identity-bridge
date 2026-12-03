@@ -58,7 +58,7 @@ struct RemoteEditSheet: View {
             Text("fetch 地址").font(.headline)
             urlRows($fetchURLs, identifier: "remote-fetch", minimum: 1)
             Button("添加 fetch 地址") { fetchURLs.append("") }
-            Text("push 地址（不填则 push 使用 fetch 地址）").font(.headline)
+            Text("push 地址").font(.headline).help("留空则使用 fetch 地址")
             urlRows($pushURLs, identifier: "remote-push", minimum: 0)
             Button("添加 push 地址") { pushURLs.append("") }
         }
@@ -83,8 +83,8 @@ struct RemoteEditSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow { Text(""); Text("当前").font(.headline); Text("修改后").font(.headline) }
-                GridRow { Text("fetch"); urls(plan.oldFetchURLs, empty: "（无）"); urls(plan.newFetchURLs, empty: "（无）") }
-                GridRow { Text("push"); urls(plan.oldPushURLs, empty: "（同 fetch）"); urls(plan.newPushURLs, empty: "（同 fetch）") }
+                GridRow { Text("fetch"); urls(plan.oldFetchURLs, empty: "无"); urls(plan.newFetchURLs, empty: "无") }
+                GridRow { Text("push"); urls(plan.oldPushURLs, empty: "同 fetch"); urls(plan.newPushURLs, empty: "同 fetch") }
             }
             Text("影响范围：\(plan.snapshots.map(\.path).joined(separator: "、"))").font(.caption).foregroundStyle(.secondary)
         }

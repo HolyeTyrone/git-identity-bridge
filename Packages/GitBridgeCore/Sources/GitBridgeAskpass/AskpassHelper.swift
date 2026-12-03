@@ -10,9 +10,12 @@ struct AskpassHelper {
         alert.messageText = "Git Identity Bridge · 安全凭证输入"
         let prompt = CommandLine.arguments.dropFirst().joined(separator: " ")
         let redacted = prompt.replacingOccurrences(of: #"(?i)(https?://)[^\s/@]+(?::[^\s/@]*)?@"#, with: "$1[redacted]@", options: .regularExpression)
-        alert.informativeText = redacted + "\n输入仅通过 askpass stdout 交给 Git/OpenSSH，不保存到应用日志或数据库。"
-        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
-        input.placeholderString = "passphrase / password / token / username"
+        alert.informativeText = redacted
+        let isUsername = redacted.localizedCaseInsensitiveContains("username")
+        let input: NSTextField = isUsername
+            ? NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+            : NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+        input.placeholderString = isUsername ? "用户名" : "密码 / Token / Passphrase"
         alert.accessoryView = input
         alert.addButton(withTitle: "继续"); alert.addButton(withTitle: "取消")
         app.activate(ignoringOtherApps: true)

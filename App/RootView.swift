@@ -36,7 +36,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         if !app.ready {
             ProgressView("正在启动…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if app.library.projects.isEmpty && app.library.peers.isEmpty {
+        } else if app.library.projects.isEmpty && app.library.peers.isEmpty && !app.welcomeDismissed {
             WelcomeView()
         } else {
             switch app.selection {
@@ -79,7 +79,7 @@ struct SheetHost: View {
         switch route {
         case .newProject: ProjectSheet(projectID: nil)
         case .editProject(let id): ProjectSheet(projectID: id)
-        case .addPeer(let then): AddPeerHost(then: then)
+        case .addPeer(let then, let thenSend): AddPeerHost(then: then, thenSend: thenSend)
         case .handoffSettings(let scope, let peerID, let thenSend): HandoffSettingsHost(scope: scope, peerID: peerID, thenSend: thenSend)
         case .send(let flow): SendHost(flow: flow)
         case .receive(let flow): ReceiveHost(flow: flow)

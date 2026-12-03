@@ -12,17 +12,39 @@ public struct RecentHandoff: Identifiable, Hashable, Sendable {
 /// Read-only status checks per scope × peer; they run beside browsing, outside the write slot.
 @MainActor @Observable
 public final class HandoffController {
+    public struct CheckKey: Hashable, Sendable {
+        public var scope: HandoffScope
+        public var peerID: UUID
+        public init(scope: HandoffScope, peerID: UUID) { self.scope = scope; self.peerID = peerID }
+    }
+
     public let library: LibraryStore
     public let tasks: TaskCenter
-    public private(set) var checking: Set<HandoffScope> = []
+    public private(set) var activeChecks: Set<CheckKey> = []
+    public var checking: Set<HandoffScope> { Set(activeChecks.map(\.scope)) }
     public private(set) var checkError: String?
 
     public init(library: LibraryStore, tasks: TaskCenter) { self.library = library; self.tasks = tasks }
 
+    public func isChecking(_ scope: HandoffScope, peerID: UUID) -> Bool {
+        activeChecks.contains(CheckKey(scope: scope, peerID: peerID))
+    }
+
     public func check(_ scope: HandoffScope, peerID: UUID) async {
-        guard !checking.contains(scope) else { return }
-        checking.insert(scope)
-        defer { checking.remove(scope) }
+        let key = CheckKey(scope: scope, peerID: peerID)
+        guard !activeChecks.contains(key) else { return }
+        activeChecks.insert(key)
+        let drainer = Task { @MainActor [weak tasks] in
+            while !Task.isCancelled {
+                tasks?.drainProgress()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        defer {
+            drainer.cancel()
+            tasks.drainProgress()
+            activeChecks.remove(key)
+        }
         do {
             let status = try await library.engine.handoffStatus(scope: scope, peerID: peerID, progress: tasks.progressSink)
             library.record(status)

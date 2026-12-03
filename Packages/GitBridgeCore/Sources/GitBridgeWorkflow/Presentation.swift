@@ -10,6 +10,30 @@ public struct Pill: Hashable, Sendable {
     public init(_ text: String, _ tone: Tone) { self.text = text; self.tone = tone }
 }
 
+/// One grouped identity change line for send/receive previews.
+public struct IdentityChangeLine: Hashable, Identifiable, Sendable {
+    public var id: String
+    public var text: String
+    public var detail: String
+    public var tone: Tone
+    public init(id: String, text: String, detail: String, tone: Tone = .neutral) {
+        self.id = id; self.text = text; self.detail = detail; self.tone = tone
+    }
+}
+
+/// One parsed line of a unified git diff for line-numbered syntax rendering.
+public struct DiffDisplayLine: Hashable, Identifiable, Sendable {
+    public enum Kind: Hashable, Sendable { case fileHeader, hunk, addition, deletion, context }
+    public var id: Int
+    public var kind: Kind
+    public var oldLine: Int?
+    public var newLine: Int?
+    public var text: String
+    public init(id: Int, kind: Kind, oldLine: Int?, newLine: Int?, text: String) {
+        self.id = id; self.kind = kind; self.oldLine = oldLine; self.newLine = newLine; self.text = text
+    }
+}
+
 /// Status and label text shown by the views. Pure functions only.
 public enum Presentation {
     public static let templatePlaceholder = "{仓库名}"
@@ -121,6 +145,196 @@ public enum Presentation {
         case .preserve: exported = "保留"
         }
         return "\(local?.name ?? "—") → \(exported)"
+    }
+
+    public static func authorParts(local: Identity?, target: PublishTarget?) -> (local: String, peer: String?) {
+        guard let target else { return (local?.name ?? "—", nil) }
+        let exported: String
+        switch target.rules.author {
+        case .unify(let identity): exported = identity.name
+        case .mapping: exported = "映射"
+        case .preserve: exported = "保留"
+        }
+        return (local?.name ?? "—", exported)
+    }
+
+    public static func transportPill(for url: String?) -> Pill? {
+        guard let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let transport = try? TargetURL.parse(url.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        switch transport {
+        case .ssh: return Pill("SSH", .incoming)
+        case .https: return transport.isPlainHTTP ? Pill("HTTP", .warning) : Pill("HTTPS", .success)
+        case .local: return Pill("本机 bare", .neutral)
+        }
+    }
+
+    public static func authSummary(url: String?, ssh: SSHProfile) -> String {
+        guard let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let transport = try? TargetURL.parse(url.trimmingCharacters(in: .whitespacesAndNewlines)) else { return "—" }
+        switch transport {
+        case .local:
+            return "本机 bare"
+        case .https:
+            let proto = transport.isPlainHTTP ? "HTTP" : "HTTPS"
+            if let user = ssh.cleanHTTPSUsername { return "\(proto) · \(user)" }
+            return "\(proto) · 系统钥匙串"
+        case .ssh:
+            if ssh.mode == .fixed {
+                if let path = ssh.keyPath {
+                    let u = URL(fileURLWithPath: path)
+                    let stem = u.pathExtension == "pub" ? u.deletingPathExtension().lastPathComponent : u.lastPathComponent
+                    if !stem.isEmpty { return "SSH · \(stem)" }
+                }
+                if let fp = ssh.publicFingerprint { return "SSH · \(fp.prefix(12))" }
+                return "SSH · 固定 key"
+            }
+            return "SSH · 自动"
+        }
+    }
+
+    public static func diffLines(_ text: String) -> [DiffDisplayLine] {
+        guard !text.isEmpty else { return [] }
+        let rawLines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var result: [DiffDisplayLine] = []
+        result.reserveCapacity(rawLines.count)
+        var oldNum: Int?
+        var newNum: Int?
+        var index = 0
+
+        for sub in rawLines {
+            let line = String(sub)
+            if line.hasPrefix("diff --git ") || line.hasPrefix("index ") || line.hasPrefix("new file ")
+                || line.hasPrefix("deleted file ") || line.hasPrefix("rename ") || line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
+                result.append(DiffDisplayLine(id: index, kind: .fileHeader, oldLine: nil, newLine: nil, text: line))
+                oldNum = nil; newNum = nil
+            } else if line.hasPrefix("@@") {
+                if let parsed = parseHunkStart(line) { oldNum = parsed.old; newNum = parsed.new }
+                result.append(DiffDisplayLine(id: index, kind: .hunk, oldLine: nil, newLine: nil, text: line))
+            } else if line.hasPrefix("+") {
+                let n = newNum
+                if let current = newNum { newNum = current + 1 }
+                result.append(DiffDisplayLine(id: index, kind: .addition, oldLine: nil, newLine: n, text: line))
+            } else if line.hasPrefix("-") {
+                let o = oldNum
+                if let current = oldNum { oldNum = current + 1 }
+                result.append(DiffDisplayLine(id: index, kind: .deletion, oldLine: o, newLine: nil, text: line))
+            } else {
+                let o = oldNum, n = newNum
+                if let current = oldNum { oldNum = current + 1 }
+                if let current = newNum { newNum = current + 1 }
+                result.append(DiffDisplayLine(id: index, kind: .context, oldLine: o, newLine: n, text: line))
+            }
+            index += 1
+        }
+        return result
+    }
+
+    private static func parseHunkStart(_ header: String) -> (old: Int, new: Int)? {
+        // Matches @@ -oldStart[,count] +newStart[,count] @@
+        let parts = header.split(separator: " ")
+        guard parts.count >= 3, parts[0] == "@@" else { return nil }
+        func startNum(_ token: Substring, prefix: Character) -> Int? {
+            guard token.first == prefix else { return nil }
+            let body = token.dropFirst()
+            let numPart = body.split(separator: ",").first ?? body
+            return Int(numPart)
+        }
+        guard let old = startNum(parts[1], prefix: "-"), let new = startNum(parts[2], prefix: "+") else { return nil }
+        return (old, new)
+    }
+
+    /// Grouped identity transitions for send confirmation, including Co-Author removals.
+    public static func exportIdentityLines(_ summary: RewriteSummary) -> [IdentityChangeLine] {
+        guard let preview = summary.identityPreview else {
+            return summary.identityExamples.enumerated().map { index, text in
+                IdentityChangeLine(id: "legacy-\(index)", text: text, detail: text, tone: .neutral)
+            }
+        }
+        let changed = preview.filter(\.changed)
+        let authors = changed.filter { $0.role == .author }
+        let committers = changed.filter { $0.role == .committer }
+        let coAuthors = changed.filter { $0.role == .coAuthor }
+        var usedCommitters: Set<String> = []
+        var lines: [IdentityChangeLine] = []
+
+        for entry in authors {
+            let matching = committers.first { $0.from == entry.from && $0.to == entry.to && $0.commitCount == entry.commitCount && !usedCommitters.contains($0.id) }
+            if let matching { usedCommitters.insert(matching.id) }
+            let prefix = matching != nil ? "作者 / 提交者" : "作者"
+            let fromShort = entry.from?.name ?? "（无）"
+            let toShort = entry.to?.name ?? "（无）"
+            let fromFull = entry.from?.display ?? "（无）"
+            let toFull = entry.to?.display ?? "（无）"
+            lines.append(IdentityChangeLine(
+                id: "a-\(entry.id)",
+                text: "\(prefix)：\(fromShort) → \(toShort) · \(entry.commitCount) 个提交",
+                detail: "\(prefix)：\(fromFull) → \(toFull)（\(entry.commitCount) 个提交）"
+            ))
+        }
+
+        for entry in committers where !usedCommitters.contains(entry.id) {
+            let fromShort = entry.from?.name ?? "（无）"
+            let toShort = entry.to?.name ?? "（无）"
+            let fromFull = entry.from?.display ?? "（无）"
+            let toFull = entry.to?.display ?? "（无）"
+            lines.append(IdentityChangeLine(
+                id: "c-\(entry.id)",
+                text: "提交者：\(fromShort) → \(toShort) · \(entry.commitCount) 个提交",
+                detail: "提交者：\(fromFull) → \(toFull)（\(entry.commitCount) 个提交）"
+            ))
+        }
+
+        for entry in coAuthors {
+            let fromFull = entry.from?.display ?? "（未知协作者）"
+            let fromShort = entry.from?.name ?? "（未知协作者）"
+            if let to = entry.to {
+                lines.append(IdentityChangeLine(
+                    id: "co-\(entry.id)",
+                    text: "协作者：\(fromShort) → \(to.name) · \(entry.commitCount) 个提交",
+                    detail: "Co-Author：\(fromFull) → \(to.display)（\(entry.commitCount) 个提交）",
+                    tone: .neutral
+                ))
+            } else {
+                lines.append(IdentityChangeLine(
+                    id: "co-\(entry.id)",
+                    text: "移除协作者：\(fromShort) · \(entry.commitCount) 个提交",
+                    detail: "移除 Co-Author：\(fromFull)（\(entry.commitCount) 个提交）",
+                    tone: .warning
+                ))
+            }
+        }
+        return lines
+    }
+
+    /// Receive restore summary: handles multiple restored authors and Co-Author changes/removals.
+    public static func restoreSummary(_ summary: RewriteSummary) -> (short: String, full: String, coAuthors: [IdentityChangeLine]) {
+        let changed = (summary.identityPreview ?? []).filter(\.changed)
+        let authorChanges = changed.filter { $0.role == .author }
+        let primary = authorChanges.isEmpty ? changed.filter { $0.role == .committer } : authorChanges
+        let coAuthorLines = changed.filter { $0.role == .coAuthor }.map { entry in
+            let fromFull = entry.from?.display ?? "（未知协作者）"
+            let fromShort = entry.from?.name ?? "（未知协作者）"
+            if let to = entry.to {
+                return IdentityChangeLine(
+                    id: "rco-\(entry.id)",
+                    text: "协作者：\(fromShort) → \(to.name) · \(entry.commitCount) 个提交",
+                    detail: "Co-Author：\(fromFull) → \(to.display)（\(entry.commitCount) 个提交）"
+                )
+            } else {
+                return IdentityChangeLine(
+                    id: "rco-\(entry.id)",
+                    text: "移除协作者：\(fromShort) · \(entry.commitCount) 个提交",
+                    detail: "移除 Co-Author：\(fromFull)（\(entry.commitCount) 个提交）",
+                    tone: .warning
+                )
+            }
+        }
+        guard let first = primary.first, let from = first.from, let to = first.to else {
+            return ("保留原样", "保留原样", coAuthorLines)
+        }
+        let short = primary.count == 1 ? "\(from.name) → \(to.name)" : "\(from.name) → \(to.name) 等 \(primary.count) 组"
+        let full = primary.map { "\($0.from?.display ?? "—") → \($0.to?.display ?? "—")（\($0.commitCount) 个提交）" }.joined(separator: "\n")
+        return (short, full, coAuthorLines)
     }
 
     /// A branch that cannot be received, in plain words: what happened and what to do. The raw message stays

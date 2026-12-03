@@ -15,10 +15,10 @@ struct HandoffSettingsHost: View {
 /// Scope × peer settings: defaults on top (copied from the peer the first time), one row per repository.
 struct HandoffSettingsSheet: View {
     @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @Environment(\.dismiss) private var dismiss
     @State private var form: HandoffSettingsForm
     let thenSend: Bool
-    @State private var presets = IdentityPresetStore()
     @State private var loaded = false
     @State private var error: String?
     @State private var migrations: [RepositoryRecord]?
@@ -37,40 +37,59 @@ struct HandoffSettingsSheet: View {
     private var peerName: String { form.peer?.name ?? "另一台电脑" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("交接设置 · \(scopeName) → \(peerName)").font(.title3.weight(.semibold))
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-            } else if form.defaults != nil {
-                defaultsSection
-                Divider()
-                rowsSection
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "交接设置", systemImage: "slider.horizontal.3", tone: .override, scopePill: "\(scopeName) → \(peerName)") {
+                StatusCapsule(Pill("紫色为单独设置", .override))
             }
-            if let migrations, !migrations.isEmpty {
-                Label("下次交给 \(peerName) 需要覆盖确认：\(migrations.map(\.name).joined(separator: "、"))", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                if !loaded {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 220)
+                } else if form.defaults != nil {
+                    Card(tone: .subtle) { defaultsSection }
+                    rowsSection
+                }
+                if let migrations, !migrations.isEmpty {
+                    Card(tone: .warning, padding: 10) {
+                        HStack(spacing: 8) {
+                            ToneIconBadge(systemImage: "exclamationmark.triangle", tone: .warning, size: 24)
+                            Text("下次交给 \(peerName) 需要覆盖确认：\(migrations.map(\.name).joined(separator: "、"))")
+                                .font(.callout)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("migration-notice")
+                }
+                ErrorLine(text: error)
             }
-            ErrorLine(text: error)
+            .padding(20)
+            Divider()
             HStack {
                 Button(checking ? "检查中…" : "检查连接") { check() }
                     .disabled(form.hasUnsavedChanges || checking || !loaded)
-                    .help(form.hasUnsavedChanges ? "先保存再检查" : "只读检查每个仓库的地址和 SSH")
+                    .help(form.hasUnsavedChanges ? "先保存再检查" : "只读检查每个仓库的地址和认证")
                     .accessibilityIdentifier("handoff-check-connection")
+                ShieldNote("私钥与密码均由系统保管")
+                    .padding(.leading, 8)
                 Spacer()
-                if migrations?.isEmpty == false {
-                    Button("完成") { dismiss() }.keyboardShortcut(.defaultAction).accessibilityIdentifier("handoff-done")
+                if migrations?.isEmpty == false && !form.hasUnsavedChanges {
+                    Button("完成") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("handoff-done")
                 } else {
                     Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("保存") { save() }
                         .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
                         .disabled(!loaded || !form.canSave || app.tasks.isBusy)
                         .accessibilityIdentifier("handoff-save")
                 }
             }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(minWidth: 960, minHeight: 600)
+        .frame(minWidth: 1000, minHeight: 640)
         .task { await load() }
         .sheet(item: $advanced) { target in HandoffAdvancedPanel(form: form, repositoryID: target.id) }
         .sheet(item: $identityFor) { target in LocalIdentitySheet(form: form, repositoryID: target.id) }
@@ -88,69 +107,99 @@ struct HandoffSettingsSheet: View {
         Binding(get: { form.defaults?.settings ?? HandoffSettings(author: Identity(name: "", email: "")) }, set: { form.defaults?.settings = $0 })
     }
 
+    private var availablePresets: [IdentityPreset] {
+        presets.merged(with: form.peer?.extraIdentities ?? [])
+    }
+
     private var defaultsSection: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-            GridRow { Text("\(peerName) 上的作者"); IdentityFields(identity: settings.author, identifier: "defaults-author", presets: presets.saved) }
+        let sampleURL = form.defaults?.settings.expandURL(repositoryName: "repo")
+        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 9) {
             GridRow {
-                Text("")
-                Toggle("提交者同作者", isOn: Binding(get: { settings.wrappedValue.committer == nil },
-                                                set: { settings.wrappedValue.committer = $0 ? nil : settings.wrappedValue.author }))
+                Text("\(peerName) 上的作者").foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    IdentityFields(identity: settings.author, identifier: "defaults-author", presets: availablePresets)
+                    Toggle("提交者同作者", isOn: Binding(get: { settings.wrappedValue.committer == nil },
+                                                    set: { settings.wrappedValue.committer = $0 ? nil : settings.wrappedValue.author }))
+                        .fixedSize()
+                }
             }
             if settings.wrappedValue.committer != nil {
                 GridRow {
-                    Text("提交者")
+                    Text("提交者").foregroundStyle(.secondary)
                     IdentityFields(identity: Binding(get: { settings.wrappedValue.committer ?? settings.wrappedValue.author }, set: { settings.wrappedValue.committer = $0 }),
-                                   identifier: "defaults-committer")
+                                   identifier: "defaults-committer", presets: availablePresets)
                 }
             }
             GridRow {
-                Text("取回时还原为")
-                RestorePicker(selection: Binding(get: { settings.wrappedValue.restore }, set: { settings.wrappedValue.restore = $0 ?? .localDefault }),
-                              identifier: "defaults-restore")
+                Text("地址模板").foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if let pill = Presentation.transportPill(for: sampleURL) { StatusCapsule(pill) }
+                    TextField("git@host:team/{仓库名}.git", text: Binding(get: { Presentation.displayTemplate(settings.wrappedValue.urlTemplate) },
+                                                                         set: { settings.wrappedValue.urlTemplate = Presentation.storedTemplate($0) }))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .accessibilityIdentifier("defaults-url-template")
+                    Text("取回还原").foregroundStyle(.secondary)
+                    RestorePicker(selection: Binding(get: { settings.wrappedValue.restore }, set: { settings.wrappedValue.restore = $0 ?? .localDefault }),
+                                  identifier: "defaults-restore")
+                }
             }
-            GridRow {
-                Text("地址模板")
-                TextField("git@host:team/{仓库名}.git", text: Binding(get: { Presentation.displayTemplate(settings.wrappedValue.urlTemplate) },
-                                                                     set: { settings.wrappedValue.urlTemplate = Presentation.storedTemplate($0) }))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("defaults-url-template")
+            GridRow(alignment: .top) {
+                Text("认证").foregroundStyle(.secondary).padding(.top, 4)
+                TransportAuthPicker(
+                    profile: settings.ssh,
+                    url: sampleURL,
+                    matchEmail: settings.wrappedValue.author.email,
+                    engine: app.engine,
+                    identifier: "defaults-ssh"
+                )
             }
-            GridRow { Text("SSH"); SSHKeyPicker(profile: settings.ssh, engine: app.engine, identifier: "defaults-ssh") }
         }
     }
 
     private var rowsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Text("参与").frame(width: 34, alignment: .leading)
-                Text("仓库").frame(width: 140, alignment: .leading)
-                Text("\(peerName) 上的地址").frame(minWidth: 280, maxWidth: .infinity, alignment: .leading)
-                Text("分支").frame(width: 90, alignment: .leading)
-                Text("\(peerName) 上的作者").frame(width: 150, alignment: .leading)
-                Text("连接").frame(width: 110, alignment: .leading)
+                Text("仓库").frame(width: 130, alignment: .leading)
+                Text("\(peerName) 上的地址").frame(minWidth: 260, maxWidth: .infinity, alignment: .leading)
+                Text("分支").frame(width: 84, alignment: .leading)
+                Text("\(peerName) 上的作者").frame(width: 120, alignment: .leading)
+                Text("认证与连接").frame(width: 156, alignment: .leading)
                 Text("").frame(width: 60)
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color.primary.opacity(0.035))
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(form.rows.indices, id: \.self) { index in row(index) }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(form.rows.indices, id: \.self) { index in
+                        row(index)
+                        if index < form.rows.count - 1 { Divider().padding(.horizontal, 12) }
+                    }
                 }
             }
         }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75))
     }
 
     @ViewBuilder private func row(_ index: Int) -> some View {
         let row = form.rows[index], name = row.repository.name
-        VStack(alignment: .leading, spacing: 3) {
+        let effectiveSSH = row.draft.ssh ?? form.defaults?.settings.ssh ?? SSHProfile()
+        let effectiveURL = form.effectiveURL(row)
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Toggle("", isOn: Binding(get: { form.rows[index].draft.participates }, set: { form.rows[index].draft.participates = $0 }))
                     .labelsHidden().toggleStyle(.checkbox).frame(width: 34, alignment: .leading)
                     .accessibilityIdentifier("handoff-participate-\(name)")
-                Text(name).lineLimit(1).frame(width: 140, alignment: .leading)
-                HStack(spacing: 2) {
+                Text(name).fontWeight(.medium).lineLimit(1).frame(width: 130, alignment: .leading)
+                HStack(spacing: 3) {
                     TextField(form.defaults?.settings.expandURL(repositoryName: name) ?? "地址",
                               text: Binding(get: { form.rows[index].draft.url ?? "" }, set: { form.rows[index].draft.url = $0.isEmpty ? nil : $0 }))
                         .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
                         .foregroundStyle(row.draft.url == nil ? Color.primary : Color.purple)
                         .accessibilityIdentifier("handoff-url-\(name)")
                     Menu {
@@ -166,12 +215,19 @@ struct HandoffSettingsSheet: View {
                     } label: { Image(systemName: "chevron.down") }
                     .menuStyle(.borderlessButton).fixedSize()
                 }
-                .frame(minWidth: 280, maxWidth: .infinity)
-                Text(branchSummary(row)).lineLimit(1).frame(width: 90, alignment: .leading)
-                Text(authorSummary(row)).lineLimit(1).frame(width: 150, alignment: .leading)
+                .frame(minWidth: 260, maxWidth: .infinity)
+                BranchChip(name: branchSummary(row)).frame(width: 84, alignment: .leading)
+                Text(authorSummary(row))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
                     .foregroundStyle(row.draft.exportRules == nil ? Color.primary : Color.purple)
-                connection(row).frame(width: 110, alignment: .leading)
+                    .background(row.draft.exportRules == nil ? Color.primary.opacity(0.055) : Color.purple.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: 120, alignment: .leading)
+                connection(row, url: effectiveURL, ssh: effectiveSSH, isOverridden: row.draft.ssh != nil)
+                    .frame(width: 156, alignment: .leading)
                 Button("高级…") { advanced = AdvancedTarget(id: row.id) }
+                    .controlSize(.small)
                     .frame(width: 60)
                     .accessibilityIdentifier("handoff-advanced-\(name)")
             }
@@ -185,14 +241,15 @@ struct HandoffSettingsSheet: View {
                 .padding(.leading, 44)
             }
         }
-        .opacity(row.draft.participates ? 1 : 0.55)
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .opacity(row.draft.participates ? 1 : 0.52)
     }
 
     private func branchSummary(_ row: HandoffRow) -> String {
         guard row.draft.participates else { return "—" }
         if row.draft.branchMode == .all { return "全部" }
         if row.draft.selectedBranches.count == 1 { return Presentation.branch(row.draft.selectedBranches[0]) }
-        return "\(row.draft.selectedBranches.count) 个分支"
+        return "\(row.draft.selectedBranches.count) 分支"
     }
 
     private func authorSummary(_ row: HandoffRow) -> String {
@@ -204,17 +261,21 @@ struct HandoffSettingsSheet: View {
         }
     }
 
-    @ViewBuilder private func connection(_ row: HandoffRow) -> some View {
-        if let failure = form.connectionErrors[row.id] {
-            HStack(spacing: 4) {
-                Text("连接失败").foregroundStyle(.red).help(failure)
-                if isSSH(row) { Button("核对主机指纹…") { verifyHost(row) }.controlSize(.small).buttonStyle(.link) }
+    @ViewBuilder private func connection(_ row: HandoffRow, url: String?, ssh: SSHProfile, isOverridden: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(Presentation.authSummary(url: url, ssh: ssh))
+                .font(.caption2)
+                .foregroundStyle(isOverridden ? Color.purple : Color.secondary)
+                .lineLimit(1)
+            if let failure = form.connectionErrors[row.id] {
+                StatusCapsule(Pill("连接失败", .danger)).help(failure)
+                if isSSH(row) {
+                    Button("核对主机指纹…") { verifyHost(row) }.controlSize(.small).buttonStyle(.link)
+                }
+            } else if let result = form.diagnostics[row.id] {
+                StatusCapsule(Pill(result.readAccess ? "可以读取" : "无法读取", result.readAccess ? .success : .danger))
+                    .help(([result.detail] + result.acceptedFingerprints).joined(separator: "\n"))
             }
-        } else if let result = form.diagnostics[row.id] {
-            Text(result.readAccess ? "可以读取" : "无法读取").foregroundStyle(result.readAccess ? Color.green : Color.red)
-                .help(([result.detail] + result.acceptedFingerprints).joined(separator: "\n"))
-        } else {
-            Text("—").foregroundStyle(.secondary)
         }
     }
 
@@ -283,6 +344,7 @@ struct LocalIdentitySheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("local-identity-save")
             }
         }

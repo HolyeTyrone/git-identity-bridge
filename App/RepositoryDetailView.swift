@@ -21,7 +21,7 @@ struct RepositoryDetailHost: View {
     }
 }
 
-/// Everything about one repository: workspace, identities, source remotes, handoff to the current peer, history.
+/// Everything about one repository: workspace hero, identities, source remotes, handoff to the current peer, history.
 struct RepositoryDetailView: View {
     @Environment(AppState.self) private var app
     let repository: RepositoryRecord
@@ -46,18 +46,15 @@ struct RepositoryDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(repository.name).font(.title2.weight(.semibold))
-                    Text(repository.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                }
+                heroCard
                 ErrorLine(text: loadError)
-                workspaceCard
                 identityCard
                 remotesCard
                 if let peer { peerCard(peer) }
                 historyCard
                 if !groups.isEmpty { groupsCard }
             }
+            .frame(maxWidth: 860, alignment: .leading)
             .padding(20)
         }
         .navigationTitle(repository.name)
@@ -90,79 +87,133 @@ struct RepositoryDetailView: View {
 
     // MARK: Cards
 
-    private var workspaceCard: some View {
-        Card {
-            HStack {
-                Text("工作区").font(.headline)
-                Spacer()
-                Button("在 Finder 中打开") { AppActions.open(URL(fileURLWithPath: repository.path)) }
-                Button("刷新") { Task { await load() } }.accessibilityIdentifier("detail-refresh")
-            }
-            if let inspection {
-                LabeledContent("位置", value: repository.path)
-                LabeledContent("当前分支", value: inspection.snapshot.branch.map(Presentation.branch) ?? "（分离 HEAD）")
-                LabeledContent("HEAD", value: inspection.snapshot.head.map { String($0.prefix(10)) } ?? "—")
-                ForEach(inspection.issues) { issue in
-                    Label(issue.file.map { "\(issue.reason)：\($0)" } ?? issue.reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+    private var heroCard: some View {
+        let isClean = inspection.map { $0.issues.isEmpty && $0.capabilities.isEmpty } ?? true
+        return Card(tone: .hero, padding: 16) {
+            HStack(spacing: 12) {
+                ToneIconBadge(systemImage: "folder", tone: isClean ? .incoming : .warning, size: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(repository.name).font(.title3.weight(.semibold))
+                        if let inspection {
+                            BranchChip(name: inspection.snapshot.branch.map(Presentation.branch) ?? "分离 HEAD")
+                            if isClean {
+                                StatusCapsule(Pill("工作区干净", .success), icon: "checkmark")
+                            } else if !inspection.issues.isEmpty {
+                                StatusCapsule(Pill("\(inspection.issues.count) 项待处理", .warning), icon: "exclamationmark.triangle")
+                            }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(repository.path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        if let head = inspection?.snapshot.head {
+                            Text("· HEAD \(head.prefix(10))").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                        }
+                    }
                 }
-                ForEach(inspection.capabilities, id: \.self) { Label($0, systemImage: "nosign").foregroundStyle(.secondary) }
-                if inspection.issues.isEmpty && inspection.capabilities.isEmpty {
-                    Label("工作区干净", systemImage: "checkmark.circle").foregroundStyle(.green)
+                Spacer()
+                Button("在 Finder 中打开") { AppActions.open(URL(fileURLWithPath: repository.path)) }.controlSize(.small)
+                Button("刷新") { Task { await load() } }.controlSize(.small).accessibilityIdentifier("detail-refresh")
+            }
+
+            if let inspection {
+                if !inspection.issues.isEmpty || !inspection.capabilities.isEmpty {
+                    Divider()
+                    ForEach(inspection.issues) { issue in
+                        Label(issue.file.map { "\(issue.reason)：\($0)" } ?? issue.reason, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
+                    ForEach(inspection.capabilities, id: \.self) {
+                        Label($0, systemImage: "nosign").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 DisclosureGroup("技术详情", isExpanded: $showTechnical) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent("gitDirectory", value: repository.gitDirectory)
-                        LabeledContent("commonDirectory", value: repository.commonDirectory)
-                        LabeledContent("index digest", value: inspection.snapshot.indexDigest)
-                        LabeledContent("config digest", value: inspection.snapshot.configDigest)
-                    }
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
+                    detailGrid([
+                        ("gitDirectory", repository.gitDirectory, true),
+                        ("commonDirectory", repository.commonDirectory, true),
+                        ("index digest", inspection.snapshot.indexDigest, true),
+                        ("config digest", inspection.snapshot.configDigest, true),
+                    ])
+                    .font(.caption)
+                    .padding(.top, 4)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             } else {
                 ProgressView().controlSize(.small)
             }
         }
     }
 
+    private func detailGrid(_ rows: [(String, String, Bool)]) -> some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 6) {
+            ForEach(rows, id: \.0) { label, value, monospaced in
+                GridRow {
+                    Text(label).foregroundStyle(.secondary).frame(minWidth: 112, alignment: .leading)
+                    Text(value)
+                        .font(monospaced ? .callout.monospaced() : .body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
     private var localIdentityText: String {
-        guard let author = repository.localAuthor else { return "未设置（使用生效的 Author）" }
+        guard let author = repository.localAuthor else { return "未设置" }
         if let committer = repository.localCommitter, committer != author { return "\(author.display) · 提交者 \(committer.display)" }
         return author.display
     }
 
     private var identityCard: some View {
         Card {
-            Text("作者身份").font(.headline)
-            LabeledContent("生效的 Author", value: inspection?.author?.display ?? "未设置")
-            LabeledContent("生效的 Committer", value: inspection?.committer?.display ?? "未设置")
+            HStack {
+                Label("作者身份", systemImage: "person").font(.headline)
+                Spacer()
+                Button("修改本机默认") { editingIdentity = true }
+                    .controlSize(.small)
+                    .help("取回还原为本机默认时使用此身份，不修改仓库 git config")
+                    .accessibilityIdentifier("detail-local-identity-edit")
+            }
+            detailGrid([
+                ("生效 Author", inspection?.author?.display ?? "未设置", false),
+                ("生效 Committer", inspection?.committer?.display ?? "未设置", false),
+                ("本机默认身份", localIdentityText, false),
+            ])
             if let sources = inspection?.identitySources, !sources.isEmpty {
-                DisclosureGroup("来源", isExpanded: $showSources) {
+                DisclosureGroup("配置来源", isExpanded: $showSources) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(sources, id: \.self) { Text($0).font(.caption.monospaced()).textSelection(.enabled) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                Text("本机默认身份：\(localIdentityText)")
-                Button("修改") { editingIdentity = true }.accessibilityIdentifier("detail-local-identity-edit")
-            }
-            Text("取回时「还原为本机默认」使用这个身份；不会修改仓库的 git config。").font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var remotesCard: some View {
         Card {
             HStack {
-                Text("源仓库远端").font(.headline)
+                Label("源仓库远端", systemImage: "arrow.left.arrow.right").font(.headline)
                 Spacer()
-                Button("修改…") { editingRemote = true }.disabled(inspection == nil).accessibilityIdentifier("detail-remote-edit")
+                Button("修改…") { editingRemote = true }
+                    .controlSize(.small)
+                    .disabled(inspection == nil)
+                    .help("先预览旧值与新值，确认后才写入")
+                    .accessibilityIdentifier("detail-remote-edit")
             }
             let remotes = inspection?.remotes ?? []
             if remotes.isEmpty { Text("没有配置 remote").foregroundStyle(.secondary) }
             ForEach(remotes) { remote in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(remote.name).font(.body.monospaced().weight(.semibold))
                     ForEach(remote.fetchConfigured, id: \.self) { Text("fetch  \(Redactor.clean($0))").font(.caption.monospaced()).textSelection(.enabled) }
                     ForEach(remote.pushConfigured, id: \.self) { Text("push   \(Redactor.clean($0))").font(.caption.monospaced()).textSelection(.enabled) }
@@ -178,8 +229,9 @@ struct RepositoryDetailView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            Text("修改 remote 是独立操作：先预览旧值和新值，确认后才写入。").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -187,11 +239,15 @@ struct RepositoryDetailView: View {
 
     private func peerCard(_ peer: PeerProfile) -> some View {
         Card {
-            Text("与 \(peer.name)").font(.headline)
+            HStack {
+                Label("与 \(peer.name)", systemImage: "laptopcomputer").font(.headline)
+                Spacer()
+                Button("交接设置…") { app.openHandoffSettings(for: scope) }.controlSize(.small)
+            }
             if let status {
                 ForEach(status.branches, id: \.targetID) { branch in
                     HStack(spacing: 8) {
-                        Text("\(Presentation.branch(branch.sourceRef)) → \(Presentation.branch(branch.targetRef))").font(.body.monospaced())
+                        BranchChip(name: "\(Presentation.branch(branch.sourceRef)) → \(Presentation.branch(branch.targetRef))")
                         StatusCapsule(pill(branch.state, peer: peer.name))
                         Spacer()
                         Text(app.library.checkpoints[branch.targetID].map { "上次同步 \($0.updated.formatted(date: .abbreviated, time: .shortened))" } ?? "尚未同步")
@@ -199,17 +255,16 @@ struct RepositoryDetailView: View {
                     }
                 }
                 if !status.newRemoteBranches.isEmpty {
-                    Text("\(peer.name) 上的新分支：\(status.newRemoteBranches.map(Presentation.branch).joined(separator: "、"))").foregroundStyle(.secondary)
+                    Text("\(peer.name) 新分支：\(status.newRemoteBranches.map(Presentation.branch).joined(separator: "、"))")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if !status.newLocalBranches.isEmpty {
-                    Text("本机新分支：\(status.newLocalBranches.map(Presentation.branch).joined(separator: "、"))").foregroundStyle(.secondary)
+                    Text("本机新分支：\(status.newLocalBranches.map(Presentation.branch).joined(separator: "、"))")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if let error = status.connectionError { Text(Redactor.clean(error)).font(.caption).foregroundStyle(.red) }
             } else if targets(peer).isEmpty {
-                HStack {
-                    Text("未设置交接").foregroundStyle(.secondary)
-                    Button("交接设置…") { app.openHandoffSettings(for: scope) }
-                }
+                Text("未设置交接").foregroundStyle(.secondary)
             } else {
                 Text("尚未检查").foregroundStyle(.secondary)
             }
@@ -235,23 +290,37 @@ struct RepositoryDetailView: View {
     }
 
     private var historyCard: some View {
-        Card {
+        let maxCount = max(1, (inspection?.history.map(\.count).max() ?? 1))
+        return Card {
             HStack {
-                Text("历史中的身份").font(.headline)
+                Label("历史中的身份", systemImage: "list.bullet").font(.headline)
+                if let inspection {
+                    StatusCapsule(Pill(fullScanned ? "完整 · \(inspection.commitCount) 提交" : "最近 \(inspection.commitCount) 提交", .neutral))
+                }
                 Spacer()
                 Button("扫描完整历史") { scan() }
+                    .controlSize(.small)
                     .disabled(inspection == nil || app.tasks.isBusy)
                     .accessibilityIdentifier("detail-scan-history")
             }
             if let inspection {
-                Text(fullScanned ? "完整历史 · \(inspection.commitCount) 个提交" : "最近 \(inspection.commitCount) 个提交（默认最多统计 1000 个）")
-                    .font(.caption).foregroundStyle(.secondary)
                 ForEach(inspection.history) { entry in
-                    HStack {
-                        Text(entry.identity.display)
-                        Text(entry.role).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(entry.count) 个提交").foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            Text(entry.identity.display).font(.callout).lineLimit(1)
+                            StatusCapsule(Pill(entry.role, entry.role == "Co-Author" ? .warning : .neutral))
+                        }
+                        Spacer(minLength: 8)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.06)).frame(width: 110, height: 6)
+                            Capsule()
+                                .fill(entry.role == "Co-Author" ? Color.orange : Color.accentColor)
+                                .frame(width: max(6, 110 * CGFloat(entry.count) / CGFloat(maxCount)), height: 6)
+                        }
+                        Text("\(entry.count) 次")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 60, alignment: .trailing)
                     }
                 }
             }
@@ -265,10 +334,10 @@ struct RepositoryDetailView: View {
             ForEach(groups) { group in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(group.name)
+                        Text(group.name).fontWeight(.medium)
                         Text(Redactor.clean(group.url)).font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
-                    Text("\(group.branchCount) 个分支").foregroundStyle(.secondary)
+                    StatusCapsule(Pill("\(group.branchCount) 个分支", .neutral))
                     Spacer()
                     Menu("归类到电脑…") {
                         ForEach(app.library.peers) { peer in
@@ -321,16 +390,20 @@ struct LocalDefaultIdentitySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("本机默认身份 · \(repository.name)").font(.title3.weight(.semibold))
-            Text("取回时「还原为本机默认」的提交使用这个身份。").font(.callout).foregroundStyle(.secondary)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow { Text("作者"); IdentityFields(identity: $author, identifier: "detail-author") }
                 GridRow { Text("提交者"); IdentityFields(identity: $committer, identifier: "detail-committer") }
             }
             ErrorLine(text: error)
             HStack {
+                ShieldNote("不修改仓库 git config")
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") { save() }.keyboardShortcut(.defaultAction).disabled(app.tasks.isBusy).accessibilityIdentifier("detail-identity-save")
+                Button("保存") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(app.tasks.isBusy)
+                    .accessibilityIdentifier("detail-identity-save")
             }
         }
         .padding(20)

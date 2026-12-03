@@ -33,14 +33,14 @@ struct GeneralSettings: View {
                         Button("选择 Git…") { chooseGit() }.disabled(working || app.tasks.isBusy).accessibilityIdentifier("settings-choose-git")
                     }
                 }
-                LabeledContent("版本", value: installation?.version ?? "未检测（启动检查未完成）")
+                LabeledContent("版本", value: installation?.version ?? "未检测")
                 if let features = installation?.verifiedFeatures, !features.isEmpty {
                     LabeledContent("已验证能力") { Text(features.joined(separator: "、")).font(.callout) }
                 }
             }
             Section("OpenSSH") {
                 Text(ssh.isEmpty ? "检测中…" : ssh).font(.callout.monospaced()).textSelection(.enabled)
-                Text("SSH 私钥由 OpenSSH / ssh-agent 使用；应用只保存路径、公钥指纹和 profile。").font(.caption).foregroundStyle(.secondary)
+                    .help("SSH 私钥由 OpenSSH / ssh-agent 使用；应用只保存路径、公钥指纹和 profile")
             }
             Section("数据") {
                 LabeledContent("数据目录") { Text(app.rootPath).font(.callout.monospaced()).textSelection(.enabled) }
@@ -90,15 +90,18 @@ struct GeneralSettings: View {
 // MARK: 身份预设
 
 struct PresetSettings: View {
-    @State private var presets = IdentityPresetStore()
+    @Environment(AppState.self) private var app
+    @Environment(IdentityPresetStore.self) private var presets
     @State private var title = ""
     @State private var name = ""
     @State private var email = ""
+    @State private var sshKeyPath: String?
+    @State private var sshFingerprint: String?
+    @State private var candidates: [SSHCandidate] = []
     @State private var message: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("常用身份，在交接设置和电脑设置中可以直接选用。").foregroundStyle(.secondary)
             List {
                 if presets.saved.isEmpty { Text("还没有身份预设").foregroundStyle(.secondary) }
                 ForEach(presets.saved) { preset in
@@ -106,6 +109,9 @@ struct PresetSettings: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(preset.title)
                             Text("\(preset.name) <\(preset.email)>").font(.caption).foregroundStyle(.secondary)
+                            if let fingerprint = preset.sshFingerprint ?? preset.sshKeyPath {
+                                Label(fingerprint, systemImage: "key").font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
                         }
                         Spacer()
                         Button { presets.removePreset(preset.id) } label: { Image(systemName: "trash") }
@@ -114,26 +120,62 @@ struct PresetSettings: View {
                     }
                 }
             }
-            .frame(minHeight: 260)
+            .frame(minHeight: 240)
             Text("添加预设").font(.headline)
             HStack {
-                TextField("名称（可选）", text: $title).accessibilityIdentifier("preset-title")
+                TextField("名称", text: $title).accessibilityIdentifier("preset-title")
                 TextField("作者名", text: $name).accessibilityIdentifier("preset-name")
                 TextField("邮箱", text: $email).accessibilityIdentifier("preset-email")
                 Button("添加") { add() }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || email.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("preset-add")
             }
             .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                Menu(sshFingerprint ?? "关联 SSH key") {
+                    if sshKeyPath != nil || sshFingerprint != nil {
+                        Button("不关联 SSH key") { sshKeyPath = nil; sshFingerprint = nil }
+                        Divider()
+                    }
+                    ForEach(candidates) { candidate in
+                        Button("\(candidate.displayName) · \(candidate.shortFingerprint)") { selectKey(candidate) }
+                    }
+                    Divider()
+                    Button("选择公钥文件…") { pickPublicKey() }
+                }
+                .fixedSize()
+                if let path = sshKeyPath { Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+            }
             ErrorLine(text: message)
         }
         .padding(20)
+        .task { if candidates.isEmpty { candidates = (try? await app.engine.ssh.candidates()) ?? [] } }
+    }
+
+    private func selectKey(_ candidate: SSHCandidate) {
+        if let path = candidate.keyPath { sshKeyPath = path; sshFingerprint = candidate.fingerprint; return }
+        Task {
+            do {
+                let materialized = try await app.engine.ssh.materializeAgentPublicKey(fingerprint: candidate.fingerprint)
+                sshKeyPath = materialized.keyPath; sshFingerprint = materialized.fingerprint
+            } catch { message = Redactor.clean(error.localizedDescription) }
+        }
+    }
+
+    private func pickPublicKey() {
+        guard let url = AppActions.chooseFile(title: "选择公钥 .pub") else { return }
+        Task {
+            do {
+                let candidate = try await app.engine.ssh.publicCandidate(path: url.path)
+                sshKeyPath = candidate.keyPath ?? url.path; sshFingerprint = candidate.fingerprint
+            } catch { message = Redactor.clean(error.localizedDescription) }
+        }
     }
 
     private func add() {
         let identity = Identity(name: name.trimmingCharacters(in: .whitespacesAndNewlines), email: email.trimmingCharacters(in: .whitespacesAndNewlines))
         do { try identity.validate() } catch { message = Redactor.clean(error.localizedDescription); return }
-        presets.savePreset(title: title, name: identity.name, email: identity.email, sshKeyPath: nil, sshFingerprint: nil)
-        title = ""; name = ""; email = ""; message = nil
+        presets.savePreset(title: title, name: identity.name, email: identity.email, sshKeyPath: sshKeyPath, sshFingerprint: sshFingerprint)
+        title = ""; name = ""; email = ""; sshKeyPath = nil; sshFingerprint = nil; message = nil
     }
 }
 
@@ -164,10 +206,10 @@ struct BackupSettings: View {
                 HStack {
                     Button("创建备份") { createBackup() }
                         .disabled(Self.url(backupPath) == nil || app.tasks.isBusy || restoring)
+                        .help("包含应用数据库、隔离历史、恢复记录、SSH profile 和日志；不含源仓库与私钥正文")
                         .accessibilityIdentifier("settings-backup-create")
                     if let backupResult { Text(backupResult).font(.callout).textSelection(.enabled).accessibilityIdentifier("settings-backup-result") }
                 }
-                Text("包含应用数据库、隔离历史、恢复记录、SSH profile 和日志；不含源仓库，也不含私钥正文。").font(.caption).foregroundStyle(.secondary)
             }
             Section("从备份恢复") {
                 HStack {
@@ -179,10 +221,10 @@ struct BackupSettings: View {
                 HStack {
                     Button("恢复") { restore() }
                         .disabled(Self.url(restorePath) == nil || app.tasks.isBusy || restoring)
+                        .help("校验清单和文件摘要后恢复到当前数据目录旁的新目录并切换，当前数据保持不动")
                         .accessibilityIdentifier("settings-backup-restore")
                     if let restoreResult { Text(restoreResult).font(.callout).textSelection(.enabled).accessibilityIdentifier("settings-restore-result") }
                 }
-                Text("先校验备份清单和每个文件的摘要，再恢复到当前数据目录旁的新目录并切换过去；当前数据保持不动。").font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

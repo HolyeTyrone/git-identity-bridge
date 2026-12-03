@@ -109,7 +109,7 @@ struct TaskCenterView: View {
     }
 
     private func place(_ task: BridgeTask) -> String {
-        let repository = app.library.repositories.first { $0.id == task.repositoryID }?.name ?? "（已移除的仓库）"
+        let repository = app.library.repositories.first { $0.id == task.repositoryID }?.name ?? "已移除的仓库"
         let project = app.library.memberships[task.repositoryID].flatMap { id in app.library.projects.first { $0.id == id }?.name } ?? "未分组"
         return "\(project) · \(repository)"
     }
@@ -203,7 +203,7 @@ struct TaskDetailView: View {
         switch (task.kind, task.state) {
         case ("push", .unknown):
             if let publish {
-                facts([("计划推送的 OID", publish.rewrite.head), ("推送前远端", publish.expectedRemote ?? "（分支不存在）")])
+                facts([("计划推送的 OID", publish.rewrite.head), ("推送前远端", publish.expectedRemote ?? "分支不存在")])
             }
             HStack {
                 Button("重新核验") { run("核验推送结果") { [engine, id = task.id, sink = app.tasks.progressSink] in _ = try await engine.verifyUnknownPush(taskID: id, progress: sink) } }
@@ -219,7 +219,6 @@ struct TaskDetailView: View {
                 logButton
             }
         case ("push", .prepared):
-            Text("计划已保存但没有执行，远端未被写入。").font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button("重新打开") { reopen() }.disabled(app.tasks.isBusy).accessibilityIdentifier("task-reopen")
                 Button("丢弃") { run("丢弃推送计划") { [engine, id = task.id] in try await engine.discardPreparedPublish(taskID: id) } }
@@ -227,9 +226,10 @@ struct TaskDetailView: View {
             }
         case ("apply", .succeeded):
             if let recovery {
-                facts([("合入前 HEAD", recovery.sourceSnapshot.head ?? "（无）"), ("合入后", recovery.candidateHead),
-                       ("备份", recovery.backupRemovedAt.map { "已于 \($0.formatted(date: .abbreviated, time: .shortened)) 按保留策略释放" } ?? "保留中")])
-                Toggle("固定这份恢复备份（不参与自动清理）", isOn: Binding(get: { pinned }, set: { pin($0) }))
+                facts([("合入前 HEAD", recovery.sourceSnapshot.head ?? "无"), ("合入后", recovery.candidateHead),
+                       ("备份", recovery.backupRemovedAt.map { "已于 \($0.formatted(date: .abbreviated, time: .shortened)) 释放" } ?? "保留中")])
+                Toggle("固定这份恢复备份", isOn: Binding(get: { pinned }, set: { pin($0) }))
+                    .help("固定后不参与自动清理")
                     .disabled(app.tasks.isBusy || recovery.backupRemovedAt != nil)
                     .accessibilityIdentifier("task-pin")
                 HStack { backupButton; logButton }

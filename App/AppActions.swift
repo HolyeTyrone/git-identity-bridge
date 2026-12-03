@@ -70,7 +70,8 @@ extension AppState {
     func addRepositories(_ urls: [URL], to projectID: UUID?) {
         guard !urls.isEmpty else { return }
         Task {
-            await tasks.perform("添加仓库") { _ = try await self.library.addRepositories(urls, to: projectID) }
+            let ok = await tasks.perform("添加仓库") { _ = try await self.library.addRepositories(urls, to: projectID) }
+            if ok { welcomeDismissed = true }
             validateSelection()
         }
     }
@@ -107,7 +108,7 @@ extension AppState {
     }
 
     func openHandoffSettings(for scope: HandoffScope) {
-        guard let peerID = peerID(for: scope) else { sheet = .addPeer(then: scope); return }
+        guard let peerID = peerID(for: scope) else { sheet = .addPeer(then: scope, thenSend: false); return }
         sheet = .handoffSettings(scope, peerID: peerID, thenSend: false)
     }
 

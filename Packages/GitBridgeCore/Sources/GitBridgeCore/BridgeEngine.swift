@@ -18,7 +18,7 @@ public actor BridgeEngine {
         gate = DirectoryLease.gate(root: self.root)
         store = try BridgeStore(path: self.root.appendingPathComponent("state.sqlite").path)
         runner = GitRunner(executable: gitExecutable); inspector = RepositoryInspector(runner: runner)
-        ssh = SSHProfileService(root: self.root, sshHelper: sshHelper, askpassHelper: askpassHelper)
+        ssh = SSHProfileService(root: self.root, sshHelper: sshHelper, askpassHelper: askpassHelper, gitExecutable: gitExecutable)
     }
     public func startup() async throws {
         guard !isClosed else { throw BridgeError.invalid("此 engine 已关闭") }

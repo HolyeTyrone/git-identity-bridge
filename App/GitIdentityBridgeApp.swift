@@ -6,6 +6,7 @@ import GitBridgeWorkflow
 @main
 struct GitIdentityBridgeApp: App {
     @State private var app: AppState?
+    @State private var presets = IdentityPresetStore()
     @State private var launchError: String?
     @NSApplicationDelegateAdaptor(BridgeAppDelegate.self) private var delegate
 
@@ -18,7 +19,7 @@ struct GitIdentityBridgeApp: App {
         WindowGroup {
             Group {
                 if let app {
-                    RootView().environment(app).onAppear { delegate.app = app }
+                    RootView().environment(app).environment(presets).onAppear { delegate.app = app }
                 } else {
                     ContentUnavailableView("无法打开应用数据", systemImage: "exclamationmark.triangle", description: Text(launchError ?? ""))
                 }
@@ -28,6 +29,8 @@ struct GitIdentityBridgeApp: App {
         .defaultSize(width: 1280, height: 840)
         .commands {
             CommandGroup(after: .newItem) {
+                Button("新建项目…") { app?.sheet = .newProject }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("添加仓库…") { app?.addRepositories(AppActions.chooseFolders(), to: app?.currentProjectID) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("重新检查") { Task { await app?.recheck() } }
@@ -42,7 +45,7 @@ struct GitIdentityBridgeApp: App {
 
         Settings {
             if let app {
-                SettingsView().environment(app)
+                SettingsView().environment(app).environment(presets)
             } else {
                 ContentUnavailableView("无法打开应用数据", systemImage: "exclamationmark.triangle", description: Text(launchError ?? ""))
             }

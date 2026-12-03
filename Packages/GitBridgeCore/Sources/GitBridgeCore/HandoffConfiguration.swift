@@ -282,7 +282,7 @@ extension BridgeEngine {
     }
 
     static func sameSSH(_ a: SSHProfile, _ b: SSHProfile) -> Bool {
-        a.mode == b.mode && a.useSystemSSH == b.useSystemSSH && (a.mode == .automatic || a.keyPath == b.keyPath)
+        a.mode == b.mode && a.useSystemSSH == b.useSystemSSH && a.cleanHTTPSUsername == b.cleanHTTPSUsername && (a.mode == .automatic || a.keyPath == b.keyPath)
     }
 
     /// Groups of visible repositories with at least one enabled target and no peer binding.

@@ -65,32 +65,16 @@ struct IdentityPreset: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
-    func availablePresets(targets: [PublishTarget], repository: RepositoryRecord?, inspection: RepositoryInspection?) -> [IdentityPreset] {
+    func merged(with extras: [Identity]) -> [IdentityPreset] {
         var result = saved
         var seen = Set(saved.map { "\($0.name.lowercased())|\($0.email.lowercased())" })
-
-        for target in targets {
-            if case .unify(let identity) = target.rules.author, !identity.name.isEmpty, !identity.email.isEmpty {
-                let key = "\(identity.name.lowercased())|\(identity.email.lowercased())"
-                if seen.insert(key).inserted {
-                    result.append(IdentityPreset(
-                        title: target.name,
-                        name: identity.name,
-                        email: identity.email,
-                        sshKeyPath: target.ssh.mode == .fixed ? target.ssh.keyPath : nil,
-                        sshFingerprint: target.ssh.mode == .fixed ? target.ssh.publicFingerprint : nil
-                    ))
-                }
-            }
-        }
-
-        if let local = repository?.localAuthor ?? inspection?.author, !local.name.isEmpty, !local.email.isEmpty {
-            let key = "\(local.name.lowercased())|\(local.email.lowercased())"
+        for identity in extras where !identity.name.isEmpty && !identity.email.isEmpty {
+            let key = "\(identity.name.lowercased())|\(identity.email.lowercased())"
             if seen.insert(key).inserted {
-                result.append(IdentityPreset(title: "本机默认身份", name: local.name, email: local.email))
+                result.append(IdentityPreset(title: identity.name, name: identity.name, email: identity.email))
             }
         }
-        return Array(result.prefix(8))
+        return result
     }
 }
 

@@ -1,0 +1,2060 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git Identity Bridge · 界面打磨原型 v4 (macOS Native Polish)</title>
+<style>
+:root {
+  --page: #e5e6eb;
+  --chrome: rgba(248, 248, 251, 0.88);
+  --win: #ffffff;
+  --side-top: #f4f4f7;
+  --side-bot: #ececf1;
+  --surface: #ffffff;
+  --surface-sub: #f7f8fa;
+  --surface-elevated: #ffffff;
+  --bar-bg: rgba(252, 252, 254, 0.92);
+  --ink: #1d1d1f;
+  --ink2: #636368;
+  --ink3: #8e8e93;
+  --line: rgba(0, 0, 0, 0.085);
+  --line-strong: rgba(0, 0, 0, 0.14);
+  --hover: rgba(0, 0, 0, 0.038);
+  --sel: rgba(10, 122, 255, 0.12);
+  --sel-side: rgba(0, 0, 0, 0.075);
+  --chip-bg: rgba(0, 0, 0, 0.055);
+  --chip-border: rgba(0, 0, 0, 0.07);
+  --shadow-win: 0 0 0 0.5px rgba(0, 0, 0, 0.22), 0 26px 64px rgba(0, 0, 0, 0.16), 0 6px 18px rgba(0, 0, 0, 0.06);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.075);
+  --shadow-sheet: 0 0 0 0.5px rgba(0, 0, 0, 0.26), 0 28px 70px rgba(0, 0, 0, 0.30);
+  --scrim: rgba(18, 20, 28, 0.26);
+
+  --blue: #007aff;
+  --blue-soft: rgba(0, 122, 255, 0.12);
+  --blue-border: rgba(0, 122, 255, 0.24);
+  --green: #1d9a53;
+  --green-soft: rgba(34, 178, 92, 0.13);
+  --green-border: rgba(34, 178, 92, 0.25);
+  --orange: #c76900;
+  --orange-soft: rgba(245, 145, 0, 0.14);
+  --orange-border: rgba(245, 145, 0, 0.28);
+  --purple: #8944ab;
+  --purple-soft: rgba(137, 68, 171, 0.12);
+  --purple-border: rgba(137, 68, 171, 0.24);
+  --red: #d93036;
+  --red-soft: rgba(229, 72, 77, 0.11);
+  --red-border: rgba(229, 72, 77, 0.26);
+  --red-wash: rgba(229, 72, 77, 0.045);
+  --orange-wash: rgba(245, 145, 0, 0.055);
+  --green-wash: rgba(34, 178, 92, 0.055);
+  --hero-bg: linear-gradient(180deg, #ffffff 0%, #f7f8fb 100%);
+  --teal: #0b8499;
+  --teal-soft: rgba(11, 132, 153, 0.12);
+
+  --bridge-bg: linear-gradient(135deg, rgba(0, 122, 255, 0.055) 0%, rgba(255, 255, 255, 0.95) 52%, rgba(245, 145, 0, 0.045) 100%);
+  --bridge-synced: linear-gradient(135deg, rgba(34, 178, 92, 0.06) 0%, rgba(255, 255, 255, 0.96) 55%, rgba(0, 122, 255, 0.04) 100%);
+  --diff-bg: #fcfcfd;
+  --diff-gutter: #f4f5f8;
+  --diff-add-bg: rgba(34, 178, 92, 0.11);
+  --diff-add-ink: #126133;
+  --diff-del-bg: rgba(229, 72, 77, 0.10);
+  --diff-del-ink: #9c1c21;
+  --diff-hunk-bg: rgba(0, 122, 255, 0.075);
+  --diff-hunk-ink: #0a58b8;
+  --code-bg: #1c1d22;
+  --code-ink: #eceef2;
+  --mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+}
+
+[data-theme="dark"] {
+  --page: #111216;
+  --chrome: rgba(26, 27, 32, 0.9);
+  --win: #1e1f24;
+  --side-top: #24252b;
+  --side-bot: #1f2026;
+  --surface: #25262d;
+  --surface-sub: #202127;
+  --surface-elevated: #2b2c34;
+  --bar-bg: rgba(32, 33, 39, 0.92);
+  --ink: #f2f2f7;
+  --ink2: #a9a9b3;
+  --ink3: #767680;
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --hover: rgba(255, 255, 255, 0.05);
+  --sel: rgba(10, 132, 255, 0.22);
+  --sel-side: rgba(255, 255, 255, 0.10);
+  --chip-bg: rgba(255, 255, 255, 0.08);
+  --chip-border: rgba(255, 255, 255, 0.10);
+  --shadow-win: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 30px 70px rgba(0, 0, 0, 0.58);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --shadow-sheet: 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 32px 80px rgba(0, 0, 0, 0.65);
+  --scrim: rgba(0, 0, 0, 0.50);
+
+  --blue: #409cff;
+  --blue-soft: rgba(64, 156, 255, 0.18);
+  --blue-border: rgba(64, 156, 255, 0.34);
+  --green: #32d769;
+  --green-soft: rgba(50, 215, 105, 0.17);
+  --green-border: rgba(50, 215, 105, 0.32);
+  --orange: #ffa033;
+  --orange-soft: rgba(255, 160, 51, 0.18);
+  --orange-border: rgba(255, 160, 51, 0.34);
+  --purple: #bf7af0;
+  --purple-soft: rgba(191, 122, 240, 0.18);
+  --purple-border: rgba(191, 122, 240, 0.34);
+  --red: #ff6961;
+  --red-soft: rgba(255, 105, 97, 0.17);
+  --red-border: rgba(255, 105, 97, 0.34);
+  --red-wash: rgba(255, 105, 97, 0.085);
+  --orange-wash: rgba(255, 160, 51, 0.085);
+  --green-wash: rgba(50, 215, 105, 0.08);
+  --hero-bg: linear-gradient(180deg, #2b2c34 0%, #23242b 100%);
+  --teal: #5ac8fa;
+  --teal-soft: rgba(90, 200, 250, 0.17);
+
+  --bridge-bg: linear-gradient(135deg, rgba(64, 156, 255, 0.11) 0%, rgba(37, 38, 45, 0.96) 52%, rgba(255, 160, 51, 0.09) 100%);
+  --bridge-synced: linear-gradient(135deg, rgba(50, 215, 105, 0.10) 0%, rgba(37, 38, 45, 0.96) 55%, rgba(64, 156, 255, 0.07) 100%);
+  --diff-bg: #18191e;
+  --diff-gutter: #1d1e24;
+  --diff-add-bg: rgba(50, 215, 105, 0.14);
+  --diff-add-ink: #82eb9f;
+  --diff-del-bg: rgba(255, 105, 97, 0.14);
+  --diff-del-ink: #ff9d98;
+  --diff-hunk-bg: rgba(64, 156, 255, 0.13);
+  --diff-hunk-ink: #8cc4ff;
+  --code-bg: #131418;
+  --code-ink: #e8eaf0;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--page); color: var(--ink); transition: background 0.2s ease, color 0.2s ease; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; cursor: pointer; background: none; border: none; }
+a { color: var(--blue); text-decoration: none; cursor: pointer; }
+a:hover { text-decoration: underline; }
+.mono { font-family: var(--mono); font-size: 11.5px; }
+.muted { color: var(--ink2); }
+.faint { color: var(--ink3); }
+.grow { flex: 1; }
+.small { font-size: 12px; }
+.xs { font-size: 11px; }
+
+/* Icons */
+.ic { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; vertical-align: -2px; }
+.ic.xs { width: 11px; height: 11px; vertical-align: -1px; }
+.ic.md { width: 16px; height: 16px; }
+.ic.lg { width: 20px; height: 20px; }
+.ic.xl { width: 26px; height: 26px; }
+
+/* Top prototype navigation */
+.topnav {
+  position: sticky; top: 0; z-index: 200;
+  background: var(--chrome); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--line); padding: 10px 26px 0;
+}
+.topnav-row { display: flex; align-items: center; gap: 14px; }
+.topnav .ttl { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; font-weight: 600; flex: 1; }
+.topnav .ttl .ver {
+  font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px;
+  background: var(--blue-soft); color: var(--blue);
+}
+.topnav .ttl span.sub { font-weight: 400; color: var(--ink2); font-size: 12px; }
+.theme-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 7px;
+  background: var(--chip-bg); border: 1px solid var(--line); font-size: 12px; font-weight: 500;
+}
+.theme-toggle:hover { background: var(--sel-side); }
+
+.tabs { display: flex; gap: 4px; margin-top: 8px; overflow-x: auto; }
+.tab {
+  padding: 7px 13px 9px; font-size: 12.5px; color: var(--ink2); cursor: pointer;
+  white-space: nowrap; border-bottom: 2px solid transparent; transition: color 0.15s, border-color 0.15s;
+}
+.tab:hover { color: var(--ink); }
+.tab.on { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
+
+/* Screen layout */
+.screen { display: none; padding: 24px 28px 72px; max-width: 1360px; margin: 0 auto; }
+.screen.on { display: block; animation: fadeIn 0.18s ease; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+.cap { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.cap h2 { font-size: 21px; font-weight: 650; letter-spacing: -0.015em; margin-bottom: 4px; }
+.cap p { color: var(--ink2); font-size: 13px; max-width: 820px; }
+
+/* State switch pill bar above prototype windows */
+.state-switch {
+  display: inline-flex; gap: 3px; padding: 3px; border-radius: 9px;
+  background: var(--chip-bg); border: 1px solid var(--line);
+}
+.state-switch button {
+  padding: 4px 11px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--ink2);
+  transition: all 0.15s;
+}
+.state-switch button.on {
+  background: var(--surface-elevated); color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px var(--line);
+}
+
+.scrollx { overflow-x: auto; padding: 6px 4px 20px; }
+
+/* macOS Window */
+.win {
+  background: var(--win); border-radius: 13px; overflow: hidden;
+  box-shadow: var(--shadow-win); display: grid; grid-template-columns: 228px 1fr;
+  height: 680px; min-width: 1080px; margin-top: 14px; position: relative;
+}
+.win.tall { height: 740px; }
+.win.solo { grid-template-columns: 1fr; }
+
+/* Sidebar */
+.side {
+  background: linear-gradient(180deg, var(--side-top), var(--side-bot));
+  border-right: 1px solid var(--line); padding: 12px 10px 10px;
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.lights { display: flex; gap: 8px; padding: 2px 6px 12px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.16); }
+.lights i:nth-child(1) { background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+
+.search-box {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--chip-bg); border: 1px solid var(--chip-border);
+  border-radius: 7px; padding: 5px 9px; color: var(--ink3); font-size: 12px; margin: 0 2px 6px;
+}
+.side-sec {
+  font-size: 10.5px; font-weight: 600; color: var(--ink3); letter-spacing: 0.02em;
+  padding: 10px 8px 3px; display: flex; justify-content: space-between; align-items: center;
+}
+.side-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px;
+  font-size: 13px; min-height: 29px; color: var(--ink); transition: background 0.12s; cursor: pointer;
+}
+.side-row:hover { background: var(--hover); }
+.side-row.sel { background: var(--sel-side); font-weight: 500; }
+.side-row > .ic { width: 15px; height: 15px; color: var(--blue); }
+.side-row.muted-row { color: var(--ink2); font-size: 12.5px; }
+.side-row.muted-row > .ic { color: var(--ink3); }
+.side-row .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-badge {
+  font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  padding: 1px 6px; border-radius: 99px; white-space: nowrap;
+}
+.side-badge.in { background: var(--blue-soft); color: var(--blue); }
+.side-badge.out { background: var(--orange-soft); color: var(--orange); }
+.side-badge.warn { background: var(--orange-soft); color: var(--orange); }
+.side-footer {
+  margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 2px;
+}
+
+/* Main area & Toolbar */
+.main { display: flex; flex-direction: column; min-width: 0; background: var(--win); position: relative; }
+.bar {
+  height: 54px; display: flex; align-items: center; gap: 8px; padding: 0 18px;
+  border-bottom: 1px solid var(--line); background: var(--bar-bg); flex-shrink: 0;
+}
+.bar h4 { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+.body {
+  padding: 16px 20px; flex: 1; display: flex; flex-direction: column; gap: 14px;
+  overflow-y: auto; min-height: 0;
+}
+
+/* Buttons & Controls */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 5px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
+  border: 1px solid var(--line-strong); background: var(--surface-elevated); color: var(--ink);
+  white-space: nowrap; box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.06); transition: all 0.14s;
+}
+.btn:hover { filter: brightness(0.97); }
+[data-theme="dark"] .btn:hover { filter: brightness(1.1); }
+.btn.pri {
+  background: var(--blue); color: #fff; border-color: transparent;
+  box-shadow: 0 1px 4px rgba(0, 122, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.btn.pri-out {
+  background: var(--orange); color: #fff; border-color: transparent;
+  box-shadow: 0 1px 4px rgba(245, 145, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.btn.red {
+  background: var(--red); color: #fff; border-color: transparent;
+  box-shadow: 0 1px 4px rgba(229, 72, 77, 0.34);
+}
+.btn.red:disabled { opacity: 0.4; cursor: not-allowed; box-shadow: none; }
+.btn.sm { padding: 3px 9px; font-size: 12px; border-radius: 6px; }
+.btn.lg { padding: 8px 18px; font-size: 13.5px; border-radius: 8px; }
+.btn.icon { padding: 5px 8px; }
+.btn.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--ink2); }
+.btn.ghost:hover { background: var(--hover); color: var(--ink); }
+.btn.link { background: transparent; border-color: transparent; box-shadow: none; color: var(--blue); padding: 2px 4px; }
+.btn.link:hover { text-decoration: underline; }
+
+.pop {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px;
+  background: var(--chip-bg); border: 1px solid var(--chip-border); font-size: 12.5px; font-weight: 500;
+}
+
+/* Semantic capsules & chips */
+.pill {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
+  padding: 2.5px 8px; border-radius: 99px; white-space: nowrap;
+}
+.p-blue { background: var(--blue-soft); color: var(--blue); }
+.p-green { background: var(--green-soft); color: var(--green); }
+.p-orange { background: var(--orange-soft); color: var(--orange); }
+.p-purple { background: var(--purple-soft); color: var(--purple); }
+.p-red { background: var(--red-soft); color: var(--red); }
+.p-teal { background: var(--teal-soft); color: var(--teal); }
+.p-gray { background: var(--chip-bg); color: var(--ink2); }
+
+.branch-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+  background: var(--chip-bg); border: 1px solid var(--chip-border);
+  font-family: var(--mono); font-size: 11px; color: var(--ink); white-space: nowrap;
+}
+.branch-chip .ic { color: var(--ink3); }
+
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.dot.g { background: var(--green); box-shadow: 0 0 0 2.5px var(--green-soft); }
+.dot.o { background: var(--orange); box-shadow: 0 0 0 2.5px var(--orange-soft); }
+.dot.r { background: var(--red); box-shadow: 0 0 0 2.5px var(--red-soft); }
+
+.id-pair { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+.id-tag {
+  padding: 1.5px 7px; border-radius: 6px; background: var(--chip-bg); color: var(--ink);
+  font-weight: 500; font-size: 11.5px;
+}
+.id-tag.override {
+  background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple-border);
+}
+
+/* NEW: Bridge Summary Strip (Visual Focal Point) */
+.bridge-strip {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px;
+  padding: 12px 16px; border-radius: 12px; background: var(--bridge-bg);
+  border: 1px solid var(--line); box-shadow: var(--shadow-card);
+}
+.bridge-strip.synced { background: var(--bridge-synced); }
+.bridge-node { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.bridge-node.right { justify-content: flex-end; text-align: right; }
+.node-icon {
+  width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0;
+  background: var(--surface-elevated); border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); color: var(--ink);
+}
+.node-icon.peer { color: var(--blue); border-color: var(--blue-border); background: var(--blue-soft); }
+.node-meta .title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.bridge-node.right .node-meta .title { justify-content: flex-end; }
+.node-meta .sub { font-size: 11.5px; color: var(--ink2); margin-top: 1px; }
+
+.bridge-flow {
+  display: flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 99px;
+  background: var(--surface-elevated); border: 1px solid var(--line);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+.flow-track { width: 22px; height: 1.5px; background: var(--line-strong); border-radius: 1px; }
+.flow-track.in { background: var(--blue); }
+.flow-track.out { background: var(--orange); }
+.flow-track.ok { background: var(--green); }
+
+/* Polished Table Container */
+.table-box {
+  border: 1px solid var(--line); border-radius: 11px; overflow: hidden;
+  background: var(--surface); box-shadow: var(--shadow-card); flex: 1; display: flex; flex-direction: column;
+}
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th {
+  font-size: 11px; font-weight: 600; color: var(--ink3); text-align: left;
+  padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--surface-sub);
+  white-space: nowrap;
+}
+.tbl td { padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tbl tbody tr { transition: background 0.12s; cursor: pointer; }
+.tbl tbody tr:last-child td { border-bottom: none; }
+.tbl tbody tr:hover { background: var(--hover); }
+.tbl tbody tr:hover .chev-go { transform: translateX(2px); color: var(--ink2); }
+.chev-go { color: var(--ink3); transition: transform 0.14s, color 0.14s; }
+.repo-cell { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 13px; }
+.repo-icon {
+  width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center;
+  background: var(--blue-soft); color: var(--blue); flex-shrink: 0;
+}
+.repo-icon.warn { background: var(--orange-soft); color: var(--orange); }
+.cell-flex { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+/* Attention strip */
+.attention-strip {
+  display: flex; align-items: center; gap: 9px; padding: 8px 13px; border-radius: 9px;
+  background: var(--orange-soft); border: 1px solid var(--orange-border); font-size: 12.5px;
+}
+.attention-strip .ic { color: var(--orange); }
+
+/* Recent footer strip */
+.recent-bar {
+  display: flex; align-items: center; gap: 10px; padding: 10px 18px;
+  border-top: 1px solid var(--line); background: var(--surface-sub); flex-shrink: 0;
+  font-size: 12px;
+}
+.recent-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 99px;
+  background: var(--surface-elevated); border: 1px solid var(--line); color: var(--ink2);
+}
+
+/* Cards & Native macOS Tinted Surfaces (No Left Accent Borders) */
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 11px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 9px;
+  box-shadow: var(--shadow-card); position: relative;
+}
+.card.tone-hero {
+  background: var(--hero-bg); border-color: var(--line-strong);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.card.tone-red { background: var(--red-wash); border-color: var(--red-border); box-shadow: none; }
+.card.tone-orange { background: var(--orange-wash); border-color: var(--orange-border); box-shadow: none; }
+.card.tone-green { background: var(--green-wash); border-color: var(--green-border); box-shadow: none; }
+
+.tone-icon {
+  width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.tone-icon.red { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+.tone-icon.orange { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-border); }
+.tone-icon.green { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+
+.card-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 600; }
+.card-title .ic { color: var(--ink2); }
+
+/* Sheet overlay */
+.scrim { position: absolute; inset: 0; background: var(--scrim); backdrop-filter: blur(2px); z-index: 10; }
+.sheet {
+  position: absolute; left: 50%; top: 20px; transform: translateX(-50%);
+  width: 780px; max-height: calc(100% - 40px); background: var(--win);
+  border-radius: 13px; box-shadow: var(--shadow-sheet); z-index: 11;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.sheet.wide { width: 920px; }
+.sh-head {
+  padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--bar-bg);
+  display: flex; align-items: center; gap: 11px; flex-shrink: 0;
+}
+.sh-badge {
+  width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0;
+}
+.sh-badge.in { background: var(--blue-soft); color: var(--blue); }
+.sh-badge.out { background: var(--orange-soft); color: var(--orange); }
+.sh-badge.cfg { background: var(--purple-soft); color: var(--purple); }
+.sh-head .title { font-size: 15px; font-weight: 650; }
+.sh-body { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+.sh-foot {
+  padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface-sub);
+  display: flex; align-items: center; gap: 9px; flex-shrink: 0;
+}
+.shield-note { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink2); flex: 1; }
+.shield-note .ic { color: var(--green); }
+
+/* Checkboxes */
+.cb {
+  width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--line-strong);
+  display: inline-grid; place-items: center; flex-shrink: 0; background: var(--surface); color: #fff;
+  cursor: pointer; transition: all 0.12s;
+}
+.cb.on { background: var(--blue); border-color: var(--blue); }
+.cb.disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* Commit list inside Receive card */
+.commit-list {
+  display: flex; flex-direction: column; gap: 4px; padding: 7px 10px;
+  border-radius: 8px; background: var(--surface-sub); border: 1px solid var(--line);
+}
+.commit-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.commit-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ink3); flex-shrink: 0; }
+.commit-when { margin-left: auto; font-size: 11px; color: var(--ink3); white-space: nowrap; }
+
+/* Step stepper for progress */
+.stepper { display: flex; align-items: center; gap: 10px; justify-content: center; margin-bottom: 6px; }
+.step-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink3); }
+.step-item.done { color: var(--green); font-weight: 500; }
+.step-item.active { color: var(--blue); font-weight: 600; }
+.step-num {
+  width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 11px; font-weight: 600; background: var(--chip-bg);
+}
+.step-item.done .step-num { background: var(--green-soft); color: var(--green); }
+.step-item.active .step-num { background: var(--blue); color: #fff; }
+.step-line { width: 32px; height: 1.5px; background: var(--line-strong); }
+.step-line.done { background: var(--green); }
+
+.prog-track { height: 6px; border-radius: 99px; background: var(--chip-bg); overflow: hidden; }
+.prog-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--blue), #5ac8fa); transition: width 0.3s; }
+
+/* Command Box */
+.cmd-box {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border-radius: 8px;
+  background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 11.5px;
+  line-height: 1.55;
+}
+.cmd-box code { flex: 1; word-break: break-all; }
+.copy-btn {
+  padding: 3px 9px; border-radius: 5px; font-size: 11.5px; font-family: -apple-system, sans-serif;
+  background: rgba(255, 255, 255, 0.12); color: #fff; white-space: nowrap; transition: background 0.15s;
+}
+.copy-btn:hover { background: rgba(255, 255, 255, 0.22); }
+.copy-btn.copied { background: var(--green); }
+
+/* Diff Window */
+.diff-layout { display: grid; grid-template-columns: 270px 1fr; flex: 1; min-height: 0; }
+.diff-files {
+  border-right: 1px solid var(--line); background: var(--side-top);
+  padding: 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto;
+}
+.diff-file-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px;
+  font-size: 12px; cursor: pointer; transition: background 0.12s;
+}
+.diff-file-row:hover { background: var(--hover); }
+.diff-file-row.sel { background: var(--sel); font-weight: 500; }
+.diff-tag {
+  width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center;
+  font-family: var(--mono); font-size: 10.5px; font-weight: 700; flex-shrink: 0;
+}
+.dt-m { background: var(--orange-soft); color: var(--orange); }
+.dt-a { background: var(--green-soft); color: var(--green); }
+.dt-d { background: var(--red-soft); color: var(--red); }
+.dt-r { background: var(--purple-soft); color: var(--purple); }
+.diff-code { background: var(--diff-bg); overflow: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.65; }
+.dline { display: grid; grid-template-columns: 44px 44px 1fr; white-space: pre; }
+.dline .ln {
+  padding: 0 8px; text-align: right; color: var(--ink3); background: var(--diff-gutter);
+  border-right: 1px solid var(--line); user-select: none; font-size: 10.5px;
+}
+.dline .tx { padding: 0 12px; }
+.dline.hunk { background: var(--diff-hunk-bg); color: var(--diff-hunk-ink); font-weight: 500; }
+.dline.hunk .ln { background: var(--diff-hunk-bg); color: var(--diff-hunk-ink); }
+.dline.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
+.dline.add .ln { background: var(--diff-add-bg); color: var(--diff-add-ink); }
+.dline.del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+.dline.del .ln { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+.dline.filehdr {
+  background: var(--surface-sub); color: var(--ink); font-weight: 600;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  padding: 5px 12px; display: block;
+}
+
+/* Detail grid & history bar */
+.fact-grid { display: grid; grid-template-columns: 120px 1fr; gap: 6px 14px; font-size: 12.5px; align-items: baseline; }
+.fact-grid .k { color: var(--ink2); }
+.bar-row { display: grid; grid-template-columns: 1fr 120px 70px; align-items: center; gap: 12px; font-size: 12.5px; }
+.mini-bar { height: 6px; border-radius: 99px; background: var(--chip-bg); overflow: hidden; }
+.mini-bar i { display: block; height: 100%; border-radius: 99px; background: var(--blue); }
+
+/* Welcome screen */
+.welcome-wrap {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 32px; gap: 26px; position: relative; overflow: hidden;
+}
+.welcome-glow {
+  position: absolute; width: 420px; height: 220px; top: 40px; border-radius: 50%;
+  background: radial-gradient(circle, var(--blue-soft) 0%, transparent 70%);
+  pointer-events: none; filter: blur(18px);
+}
+.hero-bridge {
+  display: flex; align-items: center; gap: 18px; position: relative; z-index: 1;
+}
+.hero-device {
+  width: 72px; height: 72px; border-radius: 18px; display: grid; place-items: center;
+  background: var(--surface-elevated); border: 1px solid var(--line);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.08), var(--shadow-card); color: var(--ink);
+}
+.hero-device.peer { color: var(--blue); border-color: var(--blue-border); }
+.hero-steps { display: grid; grid-template-columns: repeat(3, 220px); gap: 14px; z-index: 1; }
+.hero-step {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  padding: 15px 16px; display: flex; flex-direction: column; gap: 7px; box-shadow: var(--shadow-card);
+}
+.hero-step .num {
+  width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center;
+  background: var(--blue-soft); color: var(--blue); font-size: 12px; font-weight: 700;
+}
+
+/* Summary overview grid (Tab 1) */
+.plan-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-top: 18px; }
+.plan-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
+  padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-card);
+}
+.plan-card h3 { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.plan-card ul { padding-left: 18px; display: flex; flex-direction: column; gap: 5px; color: var(--ink2); font-size: 12.5px; }
+.plan-card li b { color: var(--ink); font-weight: 600; }
+.plan-card .foot { margin-top: auto; padding-top: 8px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--line); font-size: 12px; }
+
+/* Settings form grid inside Handoff Settings */
+.hs-grid { display: grid; grid-template-columns: 110px 1fr; gap: 9px 14px; align-items: center; }
+.inp {
+  border: 1px solid var(--line-strong); border-radius: 7px; padding: 5px 9px; font-size: 12.5px;
+  background: var(--surface-elevated); color: var(--ink); display: flex; align-items: center; gap: 6px;
+}
+.inp.override { border-color: var(--purple-border); color: var(--purple); background: var(--purple-soft); }
+.inp.ph { color: var(--ink3); }
+
+/* Key & Credential Popover inside Settings */
+.key-popover {
+  margin-top: 6px; border: 1px solid var(--line-strong); border-radius: 10px;
+  background: var(--surface-elevated); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  padding: 6px; display: flex; flex-direction: column; gap: 3px;
+}
+.key-option {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px;
+  cursor: pointer; transition: background 0.12s;
+}
+.key-option:hover { background: var(--hover); }
+.key-option.sel { background: var(--sel); }
+.key-option .kmain { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.key-option .kname { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.key-option .kmeta { font-size: 11px; color: var(--ink2); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+
+<!-- Linear SF-style SVG Icons -->
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-stack" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M10 3.2 16.8 6.6 10 10 3.2 6.6z"/><path d="M3.2 10 10 13.4 16.8 10"/><path d="M3.2 13.4 10 16.8l6.8-3.4"/></g></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2.5 6a1.5 1.5 0 0 1 1.5-1.5h3.5l1.7 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="4.5" width="13" height="9" rx="1.4"/><path d="M1.8 16h16.4" stroke-linecap="round"/></g></symbol>
+  <symbol id="i-desktop" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.2" width="15" height="10.2" rx="1.6"/><path d="M7.2 16.6h5.6M10 13.4v3.2" stroke-linecap="round"/></g></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 6.6c0 2.5-2.3 3.2-6.5 4"/></g></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v10M3.8 8.3 8 12.8l4.2-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13.5v-10M3.8 7.7 8 3.2l4.2 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-right" viewBox="0 0 16 16"><path d="M2.5 8h10.5M8.8 3.8 13 8l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 16 16"><path d="M2.5 5.5h10.5M10 3l2.8 2.5L10 8M13.5 10.5H3M6 8 3.2 10.5 6 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4 6.4 11.6 12.8 4.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-checkc" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8.2" fill="currentColor"/><path d="M6.2 10.3 8.8 12.8 13.8 7.4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.8h-2.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.6"/><circle cx="6" cy="11.5" r="1.6"/></g></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><g fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></g></symbol>
+  <symbol id="i-chevr" viewBox="0 0 16 16"><path d="M6.2 4.2 10 8l-3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chevl" viewBox="0 0 16 16"><path d="M9.8 4.2 6 8l3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4.8 6.4 8 9.6l3.2-3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.5"/><path d="M10.7 10.7 13.8 13.8"/></g></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.2M2.5 8h.2M2.5 12h.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4" stroke-linecap="round"/></g></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.2 14.3 13.3H1.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.2M8 11.4v.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8 13 3.8v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M5.6 8.2 7.3 9.9l3.2-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5.5" r="2.6"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4" stroke-linecap="round"/></g></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.8h5l3 3v9.4H4z M9 1.8v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="i-key" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="5.2" cy="10.8" r="2.7"/><path d="M7.2 8.8 13.5 2.5M11 5l1.8 1.8M9.3 6.7l1.4 1.4"/></g></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></g></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M12.8 10.3A5.3 5.3 0 0 1 5.7 3.2a5.5 5.5 0 1 0 7.1 7.1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.5"/><path d="M10.8 5.2V3.5A1 1 0 0 0 9.8 2.5H3.5a1 1 0 0 0-1 1v6.3a1 1 0 0 0 1 1h1.7"/></g></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v4M8 4.9v.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+</svg>
+
+<header class="topnav">
+  <div class="topnav-row">
+    <div class="ttl">
+      Git Identity Bridge · 界面打磨原型
+      <span class="ver">v4 Polish</span>
+      <span class="sub">100% 原生 macOS 14+ SwiftUI 可落地 · 支持浅色/深色与交互演示</span>
+    </div>
+    <button class="theme-toggle" id="themeBtn" onclick="toggleTheme()">
+      <svg class="ic" id="themeIcon"><use href="#i-moon"/></svg>
+      <span id="themeLabel">深色模式</span>
+    </button>
+  </div>
+  <nav class="tabs" id="tabs">
+    <span class="tab on" data-tab="s-plan">打磨方案总览</span>
+    <span class="tab" data-tab="s-main">主界面（态势条 + 表格）</span>
+    <span class="tab" data-tab="s-receive">从 B 取回 Sheet</span>
+    <span class="tab" data-tab="s-send">交给 B Sheet</span>
+    <span class="tab" data-tab="s-diff">语法高亮 Diff 窗口</span>
+    <span class="tab" data-tab="s-detail">仓库详情</span>
+    <span class="tab" data-tab="s-settings">交接设置</span>
+    <span class="tab" data-tab="s-welcome">欢迎页</span>
+  </nav>
+</header>
+
+<!-- ========================================================= 1. PLAN OVERVIEW -->
+<section class="screen on" id="s-plan">
+  <div class="cap">
+    <div>
+      <h2>方案 A：全面 macOS 原生质感打磨</h2>
+      <p>不推翻现有 1.5.0 信息架构、不引入第三方依赖、不破坏任何 UI 测试标识符，通过<strong>视觉锚点、微质感层次、语义芯片、语法高亮 Diff 和流程反馈</strong>彻底消除当前的“线框素感”。右上角可随时切换深色/浅色预览。</p>
+    </div>
+    <button class="btn pri" onclick="go('s-main')">直接看主界面 →</button>
+  </div>
+
+  <div class="plan-grid">
+    <div class="plan-card">
+      <h3><span class="pill p-blue">01</span> 主界面：双向交接态势条 + 精致表格芯片</h3>
+      <ul>
+        <li><b>Bridge Summary Strip（交接态势条）</b>：在工具栏与表格之间加入「本机 A ⇄ B 电脑」双向流向卡片，直观呈现仓库干净度、待取回/待交出数字与 SSH 连接态。</li>
+        <li><b>表格容器与微芯片</b>：表格套入圆角描边卡片；「本机」列拆分<b>分支等宽芯片 + 状态圆点</b>；「作者」列升级为双段身份芯片，单独覆盖项以柔和紫色边框区分。</li>
+        <li><b>侧栏与底栏质感</b>：侧栏 `↓ N` / `↑ N` 升级为半透明语义胶囊；常驻 `+ 新建项目`；底栏「最近交接」改为紧凑方向胶囊。</li>
+      </ul>
+      <div class="foot">
+        <span class="muted">对应文件：`OverviewView.swift` `SidebarView.swift` `Components.swift`</span>
+        <a onclick="go('s-main')">预览主界面 →</a>
+      </div>
+    </div>
+
+    <div class="plan-card">
+      <h3><span class="pill p-green">02</span> 差异窗口：专业 Git 级语法高亮 Diff</h3>
+      <ul>
+        <li><b>文件侧栏</b>：顶部保留「全部文件」切换，文件状态改为彩色单字母微标（<code>M</code> 橙 / <code>A</code> 绿 / <code>D</code> 红 / <code>R</code> 紫）+ 增删行数。</li>
+        <li><b>行级 Unified Diff 渲染</b>：左侧双栏行号槽，<code>+</code> 淡绿底、<code>-</code> 淡红底、<code>@@</code> 蓝紫 hunk 条，纯 SwiftUI <code>LazyVStack</code> 渲染无卡顿。</li>
+      </ul>
+      <div class="foot">
+        <span class="muted">对应文件：`DiffWindow.swift`</span>
+        <a onclick="go('s-diff')">预览 Diff 窗口 →</a>
+      </div>
+    </div>
+
+    <div class="plan-card">
+      <h3><span class="pill p-orange">03</span> 取回 / 交出 Sheet：流程头、强调卡片与即时反馈</h3>
+      <ul>
+        <li><b>统一 Sheet Header</b>：左侧方向图标底托 + 范围胶囊，右侧「重新检查」按钮；摘要条清晰呈现可操作/冲突/失败分布。</li>
+        <li><b>原生语义着色卡片（禁用左侧竖条）</b>：冲突、阻断、覆盖历史与成功汇总采用整圈细语义描边 + 极淡均匀底色 + 圆角图标徽章，视觉层级清晰且保持纯 macOS 原生味。</li>
+        <li><b>3 步进度轨道 + 复制反馈</b>：检查/推送中展示步骤进度条；完成页顶部加汇总成功横幅，`CommandBox` 复制按钮点击后反馈「已复制 ✓」。</li>
+      </ul>
+      <div class="foot">
+        <span class="muted">对应文件：`ReceiveSheet.swift` `SendSheet.swift` `Components.swift`</span>
+        <span><a onclick="go('s-receive')">取回</a> · <a onclick="go('s-send')">交出</a></span>
+      </div>
+    </div>
+
+    <div class="plan-card">
+      <h3><span class="pill p-purple">04</span> 仓库详情、交接设置与欢迎页打磨</h3>
+      <ul>
+        <li><b>仓库详情 Hero 卡 + 历史占比条</b>：顶部紧凑仓库概览头（分支芯片 + 干净度徽标 + 路径复制）；历史作者统计增加可视化占比进度条。</li>
+        <li><b>交接设置视觉清晰度</b>：顶部默认值区块微底色包裹，单独覆盖字段以紫色边框明确标识，连接列清晰纵向展示。</li>
+        <li><b>欢迎页主视觉</b>：双机桥接图标配柔和径向光晕，三步引导升级为三张并排轻卡片。</li>
+      </ul>
+      <div class="foot">
+        <span class="muted">对应文件：`RepositoryDetailView.swift` `HandoffSettingsSheet.swift` `WelcomeView.swift`</span>
+        <span><a onclick="go('s-detail')">详情</a> · <a onclick="go('s-settings')">设置</a> · <a onclick="go('s-welcome')">欢迎页</a></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 2. MAIN OVERVIEW -->
+<section class="screen" id="s-main">
+  <div class="cap">
+    <div>
+      <h2>主界面（项目总览）</h2>
+      <p>点击右侧按钮切换三种日常态势，观察<strong>双向交接态势条</strong>、主操作按钮高亮与表格芯片如何协同联动；点击任意仓库行可跳转仓库详情。</p>
+    </div>
+    <div class="state-switch" id="mainStates">
+      <button class="on" onclick="setMainState('incoming', this)">有待取回（默认）</button>
+      <button onclick="setMainState('outgoing', this)">有待交出</button>
+      <button onclick="setMainState('synced', this)">已全部同步</button>
+    </div>
+  </div>
+
+  <div class="scrollx">
+    <div class="win">
+      <aside class="side" id="mainSide"></aside>
+      <main class="main">
+        <div class="bar">
+          <h4>电商平台</h4>
+          <span class="pop">
+            <svg class="ic"><use href="#i-laptop"/></svg>
+            B 电脑
+            <svg class="ic xs faint"><use href="#i-chev"/></svg>
+          </span>
+          <span class="grow"></span>
+          <button class="btn ghost sm"><svg class="ic xs"><use href="#i-refresh"/></svg>2 分钟前检查</button>
+          <button class="btn icon" title="交接设置" onclick="go('s-settings')"><svg class="ic"><use href="#i-sliders"/></svg></button>
+          <button class="btn" id="btnSend" onclick="go('s-send')"><svg class="ic xs"><use href="#i-up"/></svg><span id="btnSendText">交给 B 电脑</span></button>
+          <button class="btn pri" id="btnRecv" onclick="go('s-receive')"><svg class="ic xs"><use href="#i-down"/></svg><span id="btnRecvText">从 B 电脑取回 · 7</span></button>
+          <button class="btn icon" title="更多"><svg class="ic"><use href="#i-more"/></svg></button>
+        </div>
+
+        <div class="body">
+          <!-- Attention banner -->
+          <div class="attention-strip" id="mainAttention">
+            <svg class="ic"><use href="#i-warn"/></svg>
+            <span class="grow"><b>api-server</b> 有 1 个推送结果待核验</span>
+            <button class="btn sm">去处理</button>
+          </div>
+
+          <!-- NEW Bridge Status Header -->
+          <div class="bridge-strip" id="bridgeStrip">
+            <div class="bridge-node">
+              <div class="node-icon"><svg class="ic lg"><use href="#i-desktop"/></svg></div>
+              <div class="node-meta">
+                <div class="title">本机工作区 <span class="pill p-gray">4 个仓库</span></div>
+                <div class="sub" id="localSummary">3 个干净 · 1 个有未提交改动</div>
+              </div>
+            </div>
+
+            <div class="bridge-flow" id="bridgeFlow">
+              <span class="flow-track in"></span>
+              <span class="pill p-blue"><svg class="ic xs"><use href="#i-down"/></svg>7 待取回</span>
+              <span class="pill p-orange"><svg class="ic xs"><use href="#i-up"/></svg>1 待交出</span>
+              <span class="flow-track out"></span>
+            </div>
+
+            <div class="bridge-node right">
+              <div class="node-meta">
+                <div class="title"><span class="dot g"></span> B 电脑</div>
+                <div class="sub mono">SSH · id_ed25519_b · <a onclick="go('s-settings')">设置</a></div>
+              </div>
+              <div class="node-icon peer"><svg class="ic lg"><use href="#i-laptop"/></svg></div>
+            </div>
+          </div>
+
+          <!-- Polished Table -->
+          <div class="table-box">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th style="width:22%">仓库</th>
+                  <th style="width:23%">本机</th>
+                  <th>B 电脑</th>
+                  <th style="width:24%">作者映射</th>
+                  <th style="width:28px"></th>
+                </tr>
+              </thead>
+              <tbody id="mainTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="recent-bar">
+          <b style="font-size:12.5px">最近交接</b>
+          <span class="recent-chip"><svg class="ic xs" style="color:var(--orange)"><use href="#i-up"/></svg>昨天 21:40 · 交出 3 个仓库</span>
+          <span class="recent-chip"><svg class="ic xs" style="color:var(--blue)"><use href="#i-down"/></svg>11月28日 09:15 · 取回 2 个仓库</span>
+          <span class="grow"></span>
+          <a class="small">全部任务 ›</a>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 3. RECEIVE SHEET -->
+<section class="screen" id="s-receive">
+  <div class="cap">
+    <div>
+      <h2>从 B 取回 Sheet</h2>
+      <p>可点击切换 4 个真实流程阶段；在审查态中<strong>复选框、冲突「本次跳过」与「查看差异」均可实际交互</strong>。</p>
+    </div>
+    <div class="state-switch" id="recvStates">
+      <button class="on" onclick="setRecvPhase('review', this)">审查汇总</button>
+      <button onclick="setRecvPhase('checking', this)">检查进度</button>
+      <button onclick="setRecvPhase('blocked', this)">整批阻断</button>
+      <button onclick="setRecvPhase('done', this)">合入完成</button>
+    </div>
+  </div>
+
+  <div class="scrollx">
+    <div class="win tall">
+      <aside class="side" id="recvSide"></aside>
+      <main class="main" style="opacity:0.42;pointer-events:none">
+        <div class="bar"><h4>电商平台</h4><span class="pop">B 电脑</span></div>
+      </main>
+      <div class="scrim"></div>
+
+      <div class="sheet" id="recvSheet">
+        <!-- rendered by JS -->
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 4. SEND SHEET -->
+<section class="screen" id="s-send">
+  <div class="cap">
+    <div>
+      <h2>交给 B Sheet</h2>
+      <p>结构化展示按角色归组的身份变化与 Co-Author 移除；支持<strong>覆盖历史逐分支二次确认</strong>和<strong>完成态命令一键复制反馈</strong>。</p>
+    </div>
+    <div class="state-switch" id="sendStates">
+      <button class="on" onclick="setSendPhase('review', this)">推送确认</button>
+      <button onclick="setSendPhase('override', this)">覆盖历史确认</button>
+      <button onclick="setSendPhase('running', this)">推送进度</button>
+      <button onclick="setSendPhase('done', this)">推送完成</button>
+    </div>
+  </div>
+
+  <div class="scrollx">
+    <div class="win tall">
+      <aside class="side" id="sendSide"></aside>
+      <main class="main" style="opacity:0.42;pointer-events:none">
+        <div class="bar"><h4>电商平台</h4><span class="pop">B 电脑</span></div>
+      </main>
+      <div class="scrim"></div>
+
+      <div class="sheet" id="sendSheet">
+        <!-- rendered by JS -->
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 5. DIFF WINDOW -->
+<section class="screen" id="s-diff">
+  <div class="cap">
+    <div>
+      <h2>差异窗口（语法级 Unified Diff）</h2>
+      <p>独立 macOS 窗口，左侧点击「全部文件」或任意单个文件实时切换，按行渲染行号槽、增删背景与 hunk 标题。</p>
+    </div>
+    <button class="btn" onclick="go('s-receive')">← 返回取回确认页</button>
+  </div>
+
+  <div class="scrollx">
+    <div class="win solo">
+      <main class="main">
+        <div class="bar">
+          <div class="lights" style="padding:0 10px 0 0"><i></i><i></i><i></i></div>
+          <h4>差异 · web-admin</h4>
+          <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>main</span>
+          <span class="pill p-blue">快进 · 4 个新提交</span>
+          <span class="grow"></span>
+          <span class="small muted">4 个文件</span>
+          <span class="small" style="color:var(--green);font-weight:600">+182</span>
+          <span class="small" style="color:var(--red);font-weight:600">−40</span>
+        </div>
+
+        <div class="diff-layout">
+          <div class="diff-files" id="diffFiles"></div>
+          <div class="diff-code" id="diffCode"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 6. REPO DETAIL -->
+<section class="screen" id="s-detail">
+  <div class="cap">
+    <div>
+      <h2>仓库详情页</h2>
+      <p>顶部升级为紧凑 <strong>Hero 概览卡</strong>，正文字段统一为最大 860pt 的左对齐 <code>Grid</code>，历史身份新增可视化占比进度条。</p>
+    </div>
+    <button class="btn" onclick="go('s-main')">← 返回主界面</button>
+  </div>
+
+  <div class="scrollx">
+    <div class="win tall">
+      <aside class="side" id="detailSide"></aside>
+      <main class="main">
+        <div class="bar">
+          <button class="btn sm ghost" onclick="go('s-main')"><svg class="ic xs"><use href="#i-chevl"/></svg>电商平台</button>
+          <h4>web-admin</h4>
+          <span class="grow"></span>
+          <button class="btn sm">在 Finder 中打开</button>
+          <button class="btn sm"><svg class="ic xs"><use href="#i-refresh"/></svg>刷新</button>
+          <button class="btn icon"><svg class="ic"><use href="#i-more"/></svg></button>
+        </div>
+
+        <div class="body">
+          <div style="max-width:840px;width:100%;display:flex;flex-direction:column;gap:14px">
+            <!-- Hero Repo Card -->
+            <div class="card tone-hero">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="repo-icon" style="width:36px;height:36px;border-radius:9px"><svg class="ic lg"><use href="#i-folder"/></svg></div>
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span style="font-size:16px;font-weight:650">web-admin</span>
+                    <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>main</span>
+                    <span class="pill p-green"><span class="dot g" style="width:6px;height:6px;box-shadow:none"></span>工作区干净</span>
+                  </div>
+                  <div class="mono muted" style="margin-top:2px">/Users/chenwei/Workspace/ecommerce/web-admin · HEAD 9f3c21a8e4</div>
+                </div>
+                <button class="btn sm" onclick="go('s-settings')">交接设置…</button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+              <!-- Identity Card -->
+              <div class="card">
+                <div class="card-title"><svg class="ic"><use href="#i-person"/></svg>作者身份 <span class="grow"></span><button class="btn sm">修改本机默认</button></div>
+                <div class="fact-grid">
+                  <span class="k">生效 Author</span><span>chen.wei &lt;chenwei@corp-a.com&gt;</span>
+                  <span class="k">生效 Committer</span><span>chen.wei &lt;chenwei@corp-a.com&gt;</span>
+                  <span class="k">本机默认身份</span><span><b>chen.wei</b> &lt;chenwei@corp-a.com&gt;</span>
+                </div>
+                <div class="xs muted" style="padding-top:4px;border-top:1px solid var(--line)">取回时「还原为本机默认」使用此身份，绝不改写源仓库 git config。</div>
+              </div>
+
+              <!-- Peer Handoff Card -->
+              <div class="card">
+                <div class="card-title"><svg class="ic"><use href="#i-laptop"/></svg>与 B 电脑的交接 <span class="grow"></span><span class="pill p-blue">2 个分支</span></div>
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="branch-chip">main → main</span>
+                    <span class="pill p-blue">↓ 4 个新提交</span>
+                    <span class="grow"></span>
+                    <span class="xs faint">昨天 21:40</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="branch-chip">release → release</span>
+                    <span class="pill p-green">已同步</span>
+                    <span class="grow"></span>
+                    <span class="xs faint">3 天前</span>
+                  </div>
+                  <div class="xs muted mono" style="padding-top:4px;border-top:1px solid var(--line)">git@github.com:cw-studio/web-admin.git</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Source Remote Card -->
+            <div class="card">
+              <div class="card-title"><svg class="ic"><use href="#i-swap"/></svg>源仓库远端 <span class="grow"></span><button class="btn sm">修改…</button></div>
+              <div class="fact-grid">
+                <span class="k mono">origin fetch</span><span class="mono">git@gitlab.corp-a.internal:shop/web-admin.git</span>
+                <span class="k mono">origin push</span><span class="mono muted">（同 fetch）</span>
+              </div>
+            </div>
+
+            <!-- History Authors with Visual Proportion Bars -->
+            <div class="card">
+              <div class="card-title"><svg class="ic"><use href="#i-list"/></svg>历史中的身份 <span class="xs muted" style="font-weight:400">最近 312 个提交</span><span class="grow"></span><button class="btn sm">扫描完整历史</button></div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                <div class="bar-row">
+                  <span><b>chen.wei</b> <span class="muted small">&lt;chenwei@corp-a.com&gt;</span> <span class="pill p-gray" style="margin-left:4px">Author</span></span>
+                  <div class="mini-bar"><i style="width:78%"></i></div>
+                  <span class="small muted" style="text-align:right;font-variant-numeric:tabular-nums">243 次</span>
+                </div>
+                <div class="bar-row">
+                  <span><b>li.na</b> <span class="muted small">&lt;lina@corp-a.com&gt;</span> <span class="pill p-gray" style="margin-left:4px">Author</span></span>
+                  <div class="mini-bar"><i style="width:19%;background:var(--purple)"></i></div>
+                  <span class="small muted" style="text-align:right;font-variant-numeric:tabular-nums">60 次</span>
+                </div>
+                <div class="bar-row">
+                  <span><b>zhang.san</b> <span class="muted small">&lt;zhangsan@corp-a.com&gt;</span> <span class="pill p-orange" style="margin-left:4px">Co-Author</span></span>
+                  <div class="mini-bar"><i style="width:6%;background:var(--orange)"></i></div>
+                  <span class="small muted" style="text-align:right;font-variant-numeric:tabular-nums">9 次</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 7. HANDOFF SETTINGS -->
+<section class="screen" id="s-settings">
+  <div class="cap">
+    <div>
+      <h2>交接设置 Sheet（协议自适应认证：多 SSH Key / HTTPS / HTTP）</h2>
+      <p>认证区域根据地址协议<strong>自动切换</strong>：SSH 展示结构化多 Key 选择器（文件名 + 注释邮箱 + 算法 + 来源 + 邮箱匹配提示）；HTTPS/HTTP 切换为账号与 macOS 钥匙串管理（不显示 SSH key）。点击右上切换场景体验。</p>
+    </div>
+    <div class="state-switch" id="authStates">
+      <button class="on" onclick="setSettingsMode('ssh', this)">SSH（多 Key 选择）</button>
+      <button onclick="setSettingsMode('https', this)">HTTPS（账号 + 钥匙串）</button>
+      <button onclick="setSettingsMode('mixed', this)">HTTP 内网 / 混合协议</button>
+    </div>
+  </div>
+
+  <div class="scrollx">
+    <div class="win tall" style="height:780px">
+      <aside class="side" id="settingsSide"></aside>
+      <main class="main" style="opacity:0.42;pointer-events:none"><div class="bar"><h4>电商平台</h4></div></main>
+      <div class="scrim"></div>
+
+      <div class="sheet wide" id="settingsSheet">
+        <!-- rendered by JS -->
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================= 8. WELCOME -->
+<section class="screen" id="s-welcome">
+  <div class="cap">
+    <div>
+      <h2>首次使用欢迎页</h2>
+      <p>柔和系统强调色径向光晕 + 双机桥接主视觉 + 卡片式三步引导，保留零废话的克制风格。</p>
+    </div>
+    <button class="btn" onclick="go('s-main')">← 返回主界面</button>
+  </div>
+
+  <div class="scrollx">
+    <div class="win">
+      <aside class="side">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="search-box"><svg class="ic xs"><use href="#i-search"/></svg>筛选</div>
+        <div class="side-sec">项目</div>
+        <div class="side-row muted-row"><svg class="ic"><use href="#i-plus"/></svg><span class="t">新建项目</span></div>
+        <div class="side-sec">另一台电脑</div>
+        <div class="side-row muted-row"><svg class="ic"><use href="#i-plus"/></svg><span class="t">添加电脑</span></div>
+        <div class="side-footer">
+          <div class="side-row"><svg class="ic"><use href="#i-list"/></svg><span class="t">任务与恢复</span></div>
+          <div class="side-row"><svg class="ic"><use href="#i-gear"/></svg><span class="t">设置</span></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="welcome-wrap">
+          <div class="welcome-glow"></div>
+
+          <div class="hero-bridge">
+            <div class="hero-device"><svg style="width:36px;height:36px"><use href="#i-desktop"/></svg></div>
+            <div style="display:flex;align-items:center;gap:6px;color:var(--blue)">
+              <span class="flow-track in" style="width:28px"></span>
+              <svg class="ic lg"><use href="#i-swap"/></svg>
+              <span class="flow-track out" style="width:28px"></span>
+            </div>
+            <div class="hero-device peer"><svg style="width:36px;height:36px"><use href="#i-laptop"/></svg></div>
+          </div>
+
+          <div style="text-align:center;z-index:1">
+            <h1 style="font-size:23px;font-weight:650;letter-spacing:-0.02em">在两台电脑之间安全交接 Git 项目</h1>
+            <p class="muted" style="margin-top:6px;font-size:13.5px">独立副本改写作者与远端，源工作区零污染</p>
+          </div>
+
+          <div class="hero-steps">
+            <div class="hero-step">
+              <div class="num">1</div>
+              <b>新建项目</b>
+              <span class="small muted">把要同步的多个 Git 仓库放进同一个项目</span>
+            </div>
+            <div class="hero-step">
+              <div class="num">2</div>
+              <b>添加另一台电脑</b>
+              <span class="small muted">配好 B 上的作者、地址模板和专用 SSH key</span>
+            </div>
+            <div class="hero-step">
+              <div class="num">3</div>
+              <b>一键交出与取回</b>
+              <span class="small muted">出门前交给 B，回来后一次预演并还原合入</span>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:12px;z-index:1">
+            <button class="btn pri lg" onclick="go('s-main')"><svg class="ic"><use href="#i-plus"/></svg>新建项目</button>
+            <button class="btn lg" onclick="go('s-settings')"><svg class="ic"><use href="#i-laptop"/></svg>添加电脑</button>
+          </div>
+
+          <span class="pill p-green" style="z-index:1">
+            <svg class="ic xs"><use href="#i-check"/></svg>
+            Git 2.47.1 · /usr/bin/git · OpenSSH 就绪
+          </span>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<script>
+// Tab routing
+function go(tabId) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === tabId));
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === tabId));
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => go(t.dataset.tab)));
+
+// Light / Dark theme toggle
+function toggleTheme() {
+  const html = document.documentElement;
+  const dark = html.dataset.theme === 'dark';
+  html.dataset.theme = dark ? 'light' : 'dark';
+  document.getElementById('themeLabel').textContent = dark ? '深色模式' : '浅色模式';
+  document.getElementById('themeIcon').innerHTML = dark ? '<use href="#i-moon"/>' : '<use href="#i-sun"/>';
+}
+
+// Reusable polished sidebar renderer
+function renderSidebar(el, opts = {}) {
+  const badgeShop = opts.state === 'synced' ? '' :
+    opts.state === 'outgoing' ? '<span class="side-badge out">↑ 4</span>' :
+    '<span class="side-badge in">↓ 7</span><span class="side-badge out">↑ 1</span>';
+  el.innerHTML = `
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="search-box"><svg class="ic xs"><use href="#i-search"/></svg>筛选</div>
+    <div class="side-sec">项目</div>
+    <div class="side-row sel" onclick="go('s-main')"><svg class="ic"><use href="#i-stack"/></svg><span class="t">电商平台</span>${badgeShop}</div>
+    <div class="side-row"><svg class="ic"><use href="#i-stack"/></svg><span class="t">内部工具集</span></div>
+    <div class="side-row muted-row"><svg class="ic"><use href="#i-plus"/></svg><span class="t">新建项目</span></div>
+    <div class="side-sec">未分组</div>
+    <div class="side-row" onclick="go('s-detail')"><svg class="ic"><use href="#i-folder"/></svg><span class="t">dotfiles</span></div>
+    <div class="side-sec">另一台电脑</div>
+    <div class="side-row" onclick="go('s-settings')"><svg class="ic"><use href="#i-laptop"/></svg><span class="t">B 电脑</span></div>
+    <div class="side-row"><svg class="ic"><use href="#i-laptop"/></svg><span class="t">家用 MacBook</span></div>
+    <div class="side-row muted-row"><svg class="ic"><use href="#i-plus"/></svg><span class="t">添加电脑</span></div>
+    <div class="side-footer">
+      <div class="side-row"><svg class="ic"><use href="#i-list"/></svg><span class="t">任务与恢复</span><span class="side-badge warn">1</span></div>
+      <div class="side-row"><svg class="ic"><use href="#i-gear"/></svg><span class="t">设置</span></div>
+    </div>
+  `;
+}
+
+// Main overview states
+const MAIN_STATES = {
+  incoming: {
+    attention: true,
+    synced: false,
+    localSummary: '3 个干净 · 1 个有未提交改动',
+    flow: `<span class="flow-track in"></span><span class="pill p-blue"><svg class="ic xs"><use href="#i-down"/></svg>7 待取回</span><span class="pill p-orange"><svg class="ic xs"><use href="#i-up"/></svg>1 待交出</span><span class="flow-track out"></span>`,
+    sendPri: false, recvPri: true, sendText: '交给 B 电脑', recvText: '从 B 电脑取回 · 7',
+    rows: [
+      { name: 'web-admin', branch: 'main', dirty: '', peer: '<span class="pill p-blue"><svg class="ic xs"><use href="#i-down"/></svg>4 个新提交</span><span class="pill p-teal">新分支 feature/coupon</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'api-server', branch: 'develop', dirty: '', peer: '<span class="pill p-orange"><svg class="ic xs"><use href="#i-swap"/></svg>需合并 · B 3 / 本机 1</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'shared-ui', branch: 'main', dirty: '2 个未提交', peer: '<span class="pill p-gray">未交给过 B 电脑</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'mobile-app', branch: 'main', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'mobile-cw', override: true },
+    ]
+  },
+  outgoing: {
+    attention: false,
+    synced: false,
+    localSummary: '4 个仓库工作区全部干净',
+    flow: `<span class="flow-track"></span><span class="pill p-orange"><svg class="ic xs"><use href="#i-up"/></svg>4 个提交待交出</span><span class="flow-track out"></span>`,
+    sendPri: true, recvPri: false, sendText: '交给 B 电脑 · 4', recvText: '从 B 电脑取回',
+    rows: [
+      { name: 'web-admin', branch: 'main', dirty: '', peer: '<span class="pill p-orange"><svg class="ic xs"><use href="#i-up"/></svg>3 个待交出</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'api-server', branch: 'develop', dirty: '', peer: '<span class="pill p-orange"><svg class="ic xs"><use href="#i-up"/></svg>1 个待交出</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'shared-ui', branch: 'main', dirty: '', peer: '<span class="pill p-orange">未交给过 B 电脑</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'mobile-app', branch: 'main', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'mobile-cw', override: true },
+    ]
+  },
+  synced: {
+    attention: false,
+    synced: true,
+    localSummary: '4 个仓库工作区全部干净',
+    flow: `<span class="flow-track ok"></span><span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已与 B 电脑双向同步</span><span class="flow-track ok"></span>`,
+    sendPri: false, recvPri: false, sendText: '交给 B 电脑', recvText: '从 B 电脑取回',
+    rows: [
+      { name: 'web-admin', branch: 'main', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'api-server', branch: 'develop', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+      { name: 'mobile-app', branch: 'main', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'mobile-cw', override: true },
+      { name: 'shared-ui', branch: 'main', dirty: '', peer: '<span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>已同步</span>', from: 'chen.wei', to: 'cw-dev', override: false },
+    ]
+  }
+};
+
+function setMainState(key, btn) {
+  if (btn) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+  }
+  const s = MAIN_STATES[key];
+  renderSidebar(document.getElementById('mainSide'), { state: key });
+  document.getElementById('mainAttention').style.display = s.attention ? 'flex' : 'none';
+  document.getElementById('bridgeStrip').classList.toggle('synced', s.synced);
+  document.getElementById('localSummary').textContent = s.localSummary;
+  document.getElementById('bridgeFlow').innerHTML = s.flow;
+  const btnSend = document.getElementById('btnSend');
+  const btnRecv = document.getElementById('btnRecv');
+  btnSend.className = s.sendPri ? 'btn pri-out' : 'btn';
+  btnRecv.className = s.recvPri ? 'btn pri' : 'btn';
+  document.getElementById('btnSendText').textContent = s.sendText;
+  document.getElementById('btnRecvText').textContent = s.recvText;
+
+  document.getElementById('mainTableBody').innerHTML = s.rows.map(r => `
+    <tr onclick="go('s-detail')">
+      <td><span class="repo-cell"><span class="repo-icon ${r.dirty ? 'warn' : ''}"><svg class="ic"><use href="#i-folder"/></svg></span>${r.name}</span></td>
+      <td>
+        <div class="cell-flex">
+          <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>${r.branch}</span>
+          ${r.dirty ? `<span class="dot o"></span><span class="pill p-orange">${r.dirty}</span>` : '<span class="dot g" title="工作区干净"></span>'}
+        </div>
+      </td>
+      <td><div class="cell-flex">${r.peer}</div></td>
+      <td>
+        <span class="id-pair">
+          <span class="id-tag">${r.from}</span>
+          <span class="faint">→</span>
+          <span class="id-tag ${r.override ? 'override' : ''}">${r.to}</span>
+        </span>
+      </td>
+      <td><svg class="ic chev-go"><use href="#i-chevr"/></svg></td>
+    </tr>
+  `).join('');
+}
+
+// Receive sheet interactive state
+let recvPhase = 'review';
+let recvSel = { webMain: true, webFeat: true };
+let recvConflictSkipped = false;
+
+function setRecvPhase(phase, btn) {
+  recvPhase = phase;
+  if (phase === 'review') recvConflictSkipped = false;
+  if (btn) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+  }
+  renderRecvSheet();
+}
+
+function toggleRecvItem(k) { recvSel[k] = !recvSel[k]; renderRecvSheet(); }
+function skipRecvConflict() { recvConflictSkipped = true; renderRecvSheet(); }
+
+function renderRecvSheet() {
+  const sheet = document.getElementById('recvSheet');
+  const header = `
+    <div class="sh-head">
+      <div class="sh-badge in"><svg class="ic md"><use href="#i-down"/></svg></div>
+      <div class="title">从 B 电脑取回</div>
+      <span class="pill p-gray">电商平台</span>
+      <span class="grow"></span>
+      ${recvPhase === 'review' ? `<button class="btn sm" onclick="setRecvPhase('review')"><svg class="ic xs"><use href="#i-refresh"/></svg>重新检查</button>` : ''}
+    </div>
+  `;
+
+  if (recvPhase === 'checking') {
+    sheet.innerHTML = header + `
+      <div class="sh-body" style="justify-content:center;align-items:center;padding:36px 28px">
+        <div class="stepper">
+          <div class="step-item done"><span class="step-num">✓</span>工作区预检</div>
+          <div class="step-line done"></div>
+          <div class="step-item active"><span class="step-num">2</span>隔离还原与试合并</div>
+          <div class="step-line"></div>
+          <div class="step-item"><span class="step-num">3</span>确认并合入</div>
+        </div>
+        <div class="card" style="width:460px">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <b>正在隔离副本中预演合并…</b><span class="small muted mono">64% · 0:04</span>
+          </div>
+          <div class="prog-track"><div class="prog-fill" style="width:64%"></div></div>
+          <div style="display:flex;flex-direction:column;gap:6px;padding-top:4px;font-size:12.5px">
+            <div style="display:flex;align-items:center;gap:8px"><svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg><b>web-admin</b><span class="grow"></span><span class="pill p-blue">快进 + 新分支</span></div>
+            <div style="display:flex;align-items:center;gap:8px"><svg class="ic" style="color:var(--blue)"><use href="#i-refresh"/></svg><b>api-server</b><span class="grow"></span><span class="muted">正在三方试合并 develop…</span></div>
+            <div style="display:flex;align-items:center;gap:8px;opacity:0.6"><svg class="ic"><use href="#i-check"/></svg><span>mobile-app</span><span class="grow"></span><span class="faint">无新内容</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>只读检查与隔离预演，不触碰源工作区</span>
+        <button class="btn" onclick="setRecvPhase('review')">取消</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (recvPhase === 'blocked') {
+    sheet.innerHTML = header + `
+      <div class="sh-body">
+        <div class="card tone-orange">
+          <div style="display:flex;align-items:flex-start;gap:11px">
+            <div class="tone-icon orange"><svg class="ic md"><use href="#i-warn"/></svg></div>
+            <div style="display:flex;flex-direction:column;gap:3px">
+              <b>这些仓库需要先处理（整批已暂停）</b>
+              <span class="small muted">避免合入覆盖尚未保存的工作区改动。你可以先提交/清理，或点击「本次跳过」继续处理其他仓库。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="repo-icon warn"><svg class="ic"><use href="#i-folder"/></svg></span>
+            <b>web-admin</b>
+            <span class="pill p-orange">2 个未提交改动</span>
+            <span class="grow"></span>
+            <button class="btn sm">在 Finder 中打开</button>
+            <button class="btn sm" onclick="setRecvPhase('review')">本次跳过</button>
+          </div>
+          <div class="commit-list mono">
+            <div><span style="color:var(--orange);font-weight:600">M</span>  src/views/Coupon.vue</div>
+            <div><span style="color:var(--green);font-weight:600">??</span> notes.txt</div>
+          </div>
+        </div>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>源工作区未做任何改动</span>
+        <button class="btn" onclick="go('s-main')">取消</button>
+        <button class="btn pri" onclick="setRecvPhase('review')"><svg class="ic xs"><use href="#i-refresh"/></svg>重新检查</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (recvPhase === 'done') {
+    sheet.innerHTML = header + `
+      <div class="sh-body">
+        <div class="card tone-green">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div class="tone-icon green" style="width:36px;height:36px;border-radius:10px"><svg class="ic lg"><use href="#i-check"/></svg></div>
+            <div>
+              <div style="font-size:15px;font-weight:650">已安全合入 1 个仓库 · 2 个分支</div>
+              <div class="small muted">合入前恢复备份已自动保存，源仓库 remote 与 git config 保持不变</div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:10px">
+            <svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg>
+            <b>web-admin</b><span class="branch-chip">main</span>
+            <span class="grow"></span><span class="pill p-blue">快进 4 个提交</span>
+          </div>
+          <div style="height:1px;background:var(--line)"></div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg>
+            <b>web-admin</b><span class="branch-chip">feature/coupon</span>
+            <span class="grow"></span><span class="pill p-teal">新建分支 · 2 个提交</span>
+          </div>
+        </div>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>合入后 HEAD、tree 与工作区核验一致</span>
+        <button class="btn pri" onclick="go('s-main')">完成</button>
+      </div>
+    `;
+    return;
+  }
+
+  // Review phase
+  const readyCount = (recvSel.webMain ? 1 : 0) + (recvSel.webFeat ? 1 : 0);
+  const repoCount = readyCount > 0 ? 1 : 0;
+  sheet.innerHTML = header + `
+    <div class="sh-body">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="pill p-green"><svg class="ic xs"><use href="#i-check"/></svg>2 个分支可以合入</span>
+        ${recvConflictSkipped ? '' : '<span class="pill p-red"><svg class="ic xs"><use href="#i-warn"/></svg>1 个需要先处理冲突</span>'}
+        <span class="grow"></span>
+        ${recvConflictSkipped ? '<span class="xs muted">已跳过 api-server / develop（点右上角「重新检查」可恢复）</span>' : ''}
+      </div>
+
+      <!-- Repo group 1 -->
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span class="repo-icon" style="width:20px;height:20px"><svg class="ic xs"><use href="#i-folder"/></svg></span>
+          <b>web-admin</b>
+          <span class="xs muted">2 个分支</span>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="cb ${recvSel.webMain ? 'on' : ''}" onclick="toggleRecvItem('webMain')">${recvSel.webMain ? '<svg class="ic xs"><use href="#i-check"/></svg>' : ''}</span>
+            <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>main</span>
+            <span class="pill p-blue">快进</span>
+            <span class="grow"></span>
+            <span class="small muted">4 个新提交</span>
+          </div>
+          <div class="commit-list">
+            <div class="commit-row"><span class="commit-dot"></span><span>修复优惠券过期边界判断</span><span class="commit-when">今天 17:40</span></div>
+            <div class="commit-row"><span class="commit-dot"></span><span>优惠券列表支持按状态筛选</span><span class="commit-when">今天 16:02</span></div>
+            <div class="commit-row" style="padding-left:13px"><a class="xs">展开其余 2 个提交</a></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12px">
+            <span style="display:inline-flex;align-items:center;gap:6px">
+              <svg class="ic muted"><use href="#i-person"/></svg>
+              <span class="id-pair"><span class="id-tag">cw-dev</span><span class="faint">→</span><span class="id-tag">chen.wei</span></span>
+              <a class="xs">修改</a>
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:6px">
+              <svg class="ic muted"><use href="#i-file"/></svg>
+              <span class="muted">修改 3 · 新增 1</span>
+              <span style="color:var(--green);font-weight:600">+182</span>
+              <span style="color:var(--red);font-weight:600">−40</span>
+              <a class="xs" onclick="go('s-diff')">查看差异</a>
+            </span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="cb ${recvSel.webFeat ? 'on' : ''}" onclick="toggleRecvItem('webFeat')">${recvSel.webFeat ? '<svg class="ic xs"><use href="#i-check"/></svg>' : ''}</span>
+            <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>feature/coupon</span>
+            <span class="pill p-teal">新分支</span>
+            <span class="grow"></span>
+            <span class="small muted">2 个新提交</span>
+            <button class="btn icon sm"><svg class="ic xs"><use href="#i-more"/></svg></button>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;font-size:12px">
+            <span class="muted">将在本机新建分支并还原作者为 <b>chen.wei</b></span>
+            <a class="xs" onclick="go('s-diff')">查看差异</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Repo group 2: Conflict -->
+      ${recvConflictSkipped ? '' : `
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span class="repo-icon warn" style="width:20px;height:20px"><svg class="ic xs"><use href="#i-folder"/></svg></span>
+          <b>api-server</b>
+          <span class="xs muted">1 个分支</span>
+        </div>
+
+        <div class="card tone-red">
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="tone-icon red" style="width:24px;height:24px;border-radius:6px"><svg class="ic xs"><use href="#i-warn"/></svg></div>
+            <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>develop</span>
+            <span class="pill p-red">冲突</span>
+            <span class="xs muted">未检出，仅在隔离副本预演</span>
+            <span class="grow"></span>
+            <span class="small muted">B 3 · 本机 1</span>
+          </div>
+          <div class="commit-list mono">
+            <div style="color:var(--red)">!  src/order/OrderService.java</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="btn sm">打开隔离副本</button>
+            <button class="btn sm">我已解决</button>
+            <button class="btn sm ghost" onclick="skipRecvConflict()">本次跳过</button>
+            <span class="grow"></span>
+            <span class="xs muted">原仓库不受影响</span>
+          </div>
+        </div>
+      </div>
+      `}
+
+      <div class="xs faint" style="display:flex;align-items:center;gap:6px"><svg class="ic xs"><use href="#i-check"/></svg>mobile-app、shared-ui 无新内容</div>
+    </div>
+    <div class="sh-foot">
+      <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>合入前自动备份</span>
+      <button class="btn" onclick="go('s-main')">取消</button>
+      <button class="btn pri" ${repoCount === 0 ? 'disabled style="opacity:0.45"' : ''} onclick="setRecvPhase('done')">合入本机 · ${repoCount} 个仓库</button>
+    </div>
+  `;
+}
+
+// Send sheet interactive state
+let sendPhase = 'review';
+let overrideChecked = false;
+
+function setSendPhase(phase, btn) {
+  sendPhase = phase;
+  overrideChecked = false;
+  if (btn) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+  }
+  renderSendSheet();
+}
+
+function toggleOverrideCheck() { overrideChecked = !overrideChecked; renderSendSheet(); }
+
+function copyCmd(btn) {
+  btn.textContent = '已复制 ✓';
+  btn.classList.add('copied');
+  setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1500);
+}
+
+function renderSendSheet() {
+  const sheet = document.getElementById('sendSheet');
+  const header = `
+    <div class="sh-head">
+      <div class="sh-badge out"><svg class="ic md"><use href="#i-up"/></svg></div>
+      <div class="title">${sendPhase === 'override' ? '覆盖 B 电脑上的 main' : '交给 B 电脑'}</div>
+      <span class="pill p-gray">电商平台</span>
+      <span class="grow"></span>
+      ${sendPhase === 'review' ? `<button class="btn sm"><svg class="ic xs"><use href="#i-refresh"/></svg>重新检查</button>` : ''}
+    </div>
+  `;
+
+  if (sendPhase === 'override') {
+    sheet.innerHTML = header + `
+      <div class="sh-body">
+        <div class="card tone-red">
+          <div style="display:flex;align-items:flex-start;gap:11px">
+            <div class="tone-icon red"><svg class="ic md"><use href="#i-warn"/></svg></div>
+            <div style="display:flex;flex-direction:column;gap:5px;min-width:0;flex:1">
+              <b style="font-size:14px">B 电脑上会丢失 2 个提交，新推送 5 个提交</b>
+              <span class="small muted mono">git@github.com:cw-studio/api-server.git · refs/heads/main</span>
+              <div style="display:flex;align-items:center;gap:8px;padding-top:2px">
+                <span class="pill p-green"><svg class="ic xs"><use href="#i-shield"/></svg>旧远端已备份并校验 SHA256</span>
+                <span class="pill p-orange">显式 --force-with-lease</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title" style="font-size:12.5px">远端相对本机变化的文件</div>
+          <div class="commit-list mono">
+            <div><span class="diff-tag dt-m" style="display:inline-grid;margin-right:8px">M</span>src/order/OrderService.java</div>
+            <div><span class="diff-tag dt-d" style="display:inline-grid;margin-right:8px">D</span>src/order/LegacyHack.java</div>
+          </div>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 2px;font-weight:500" onclick="toggleOverrideCheck()">
+          <span class="cb ${overrideChecked ? 'on' : ''}">${overrideChecked ? '<svg class="ic xs"><use href="#i-check"/></svg>' : ''}</span>
+          确认用当前本机历史覆盖 B 电脑上的 main
+        </label>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>用 lease 推送：远端期间若有新提交会自动拒绝</span>
+        <button class="btn" onclick="setSendPhase('review')">取消</button>
+        <button class="btn red" ${overrideChecked ? '' : 'disabled'} onclick="setSendPhase('done')">确认覆盖</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (sendPhase === 'running') {
+    sheet.innerHTML = header + `
+      <div class="sh-body" style="justify-content:center;align-items:center;padding:36px 28px">
+        <div class="stepper">
+          <div class="step-item done"><span class="step-num">✓</span>隔离改写历史</div>
+          <div class="step-line done"></div>
+          <div class="step-item active"><span class="step-num">2</span>推送到 B 远端</div>
+          <div class="step-line"></div>
+          <div class="step-item"><span class="step-num">3</span>复核远端 Ref</div>
+        </div>
+        <div class="card" style="width:460px">
+          <div style="display:flex;justify-content:space-between"><b>正在推送 shared-ui · main</b><span class="mono small muted">78% · 1.4 MB/s</span></div>
+          <div class="prog-track"><div class="prog-fill" style="width:78%;background:linear-gradient(90deg,var(--orange),#ffd60a)"></div></div>
+          <div class="xs muted mono">Writing objects: 78% (100/128), 312.40 KiB | 1.40 MiB/s</div>
+        </div>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>取消时将终止进程组，已写入远端会独立核验</span>
+        <button class="btn" onclick="setSendPhase('review')">取消</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (sendPhase === 'done') {
+    sheet.innerHTML = header + `
+      <div class="sh-body">
+        <div class="card tone-green">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div class="tone-icon green" style="width:36px;height:36px;border-radius:10px"><svg class="ic lg"><use href="#i-check"/></svg></div>
+            <div>
+              <div style="font-size:15px;font-weight:650">已确认推送 2 个仓库</div>
+              <div class="small muted">每个远端分支均已重新读取 OID 核验一致，同步基线已更新</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:8px">
+            <svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg>
+            <b>shared-ui</b><span class="branch-chip">main</span><span class="pill p-green">首次推送 · 已确认</span>
+          </div>
+          <div class="xs muted">在 B 电脑上执行以下命令克隆：</div>
+          <div class="cmd-box">
+            <code>git clone -- 'git@github.com:cw-studio/shared-ui.git' 'shared-ui'</code>
+            <button class="copy-btn" onclick="copyCmd(this)">复制</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;gap:8px">
+            <svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg>
+            <b>api-server</b><span class="branch-chip">main</span><span class="pill p-orange">覆盖历史 · 已确认</span>
+          </div>
+          <div class="xs muted">在 B 电脑已有克隆上执行强制刷新（会丢弃该分支未保存的本地提交）：</div>
+          <div class="cmd-box">
+            <code>git switch 'main' &amp;&amp; git fetch 'git@github.com:cw-studio/api-server.git' 'refs/heads/main' &amp;&amp; git reset --hard FETCH_HEAD</code>
+            <button class="copy-btn" onclick="copyCmd(this)">复制</button>
+          </div>
+        </div>
+      </div>
+      <div class="sh-foot">
+        <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>源仓库工作区与提交历史未作任何改动</span>
+        <button class="btn pri" onclick="go('s-main')">完成</button>
+      </div>
+    `;
+    return;
+  }
+
+  // Review phase
+  sheet.innerHTML = header + `
+    <div class="sh-body">
+      <div class="card">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span>
+          <b>web-admin</b>
+          <span class="pill p-orange">追加</span>
+          <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>main → main</span>
+          <span class="grow"></span>
+          <span class="small muted">3 个提交（新建 3 · 复用 0）</span>
+        </div>
+        <div class="xs mono muted">git@github.com:cw-studio/web-admin.git</div>
+        <div style="display:flex;flex-direction:column;gap:5px;padding:7px 10px;border-radius:8px;background:var(--surface-sub);border:1px solid var(--line);font-size:12px">
+          <div style="display:flex;align-items:center;gap:6px"><svg class="ic xs muted"><use href="#i-person"/></svg>作者 / 提交者：<span class="id-tag">chen.wei</span> → <span class="id-tag">cw-dev</span><span class="faint">· 3 个提交</span></div>
+          <div style="display:flex;align-items:center;gap:6px;color:var(--orange)"><svg class="ic xs"><use href="#i-warn"/></svg>移除协作者：zhang.san · 1 个提交</div>
+        </div>
+        <div class="xs muted" style="display:flex;align-items:center;gap:12px">
+          <span><svg class="ic xs"><use href="#i-key"/></svg> 固定 SSH key · SHA256:9kF3…a8Q</span>
+          <span>移除 1 个失效签名</span>
+        </div>
+      </div>
+
+      <div class="card tone-orange">
+        <div style="display:flex;align-items:center;gap:9px">
+          <div class="tone-icon orange" style="width:24px;height:24px;border-radius:6px"><svg class="ic xs"><use href="#i-warn"/></svg></div>
+          <b>api-server</b>
+          <span class="pill p-orange">需先取回</span>
+          <span class="branch-chip"><svg class="ic xs"><use href="#i-branch"/></svg>develop</span>
+          <span class="grow"></span>
+          <button class="btn sm pri" onclick="go('s-receive')">先从 B 电脑取回</button>
+          <button class="btn sm" onclick="setSendPhase('override')">覆盖远端历史…</button>
+        </div>
+        <div class="xs muted" style="padding-left:33px">B 电脑上的 develop 领先 3 个提交；为防止丢失他人工作，请先取回或明确批准覆盖。</div>
+      </div>
+
+      <div class="xs faint" style="display:flex;align-items:center;gap:6px"><svg class="ic xs"><use href="#i-check"/></svg>mobile-app 无新提交</div>
+    </div>
+    <div class="sh-foot">
+      <span class="shield-note"><svg class="ic"><use href="#i-shield"/></svg>推送后逐个核对远端</span>
+      <button class="btn" onclick="go('s-main')">取消</button>
+      <button class="btn pri-out" onclick="setSendPhase('running')">推送到 B 电脑 · 1 个仓库</button>
+    </div>
+  `;
+}
+
+// Diff window interactive data
+const DIFF_FILES = [
+  {
+    id: 'src/views/Coupon.vue', tag: 'M', cls: 'dt-m', stat: '+28 −11',
+    lines: [
+      { t: 'filehdr', text: 'diff --git a/src/views/Coupon.vue b/src/views/Coupon.vue' },
+      { t: 'hunk', l1: '…', l2: '…', text: '@@ -42,8 +42,11 @@ export function resolveCoupon(id: string) {' },
+      { t: 'ctx', l1: 42, l2: 42, text: '  const coupon = useCouponStore().find(id)' },
+      { t: 'ctx', l1: 43, l2: 43, text: '  if (!coupon) return null' },
+      { t: 'del', l1: 44, l2: '', text: '- if (coupon.expireAt < Date.now()) {' },
+      { t: 'add', l1: '', l2: 44, text: '+ if (coupon.expireAt <= Date.now()) {' },
+      { t: 'add', l1: '', l2: 45, text: "+   trackEvent('coupon_expired', { id: coupon.id })" },
+      { t: 'add', l1: '', l2: 46, text: '+   return { ...coupon, status: "expired" }' },
+      { t: 'ctx', l1: 45, l2: 47, text: '  }' },
+      { t: 'ctx', l1: 46, l2: 48, text: '  return coupon' }
+    ]
+  },
+  {
+    id: 'src/components/CouponFilter.vue', tag: 'A', cls: 'dt-a', stat: '+112',
+    lines: [
+      { t: 'filehdr', text: 'new file mode 100644 · src/components/CouponFilter.vue' },
+      { t: 'hunk', l1: '…', l2: '…', text: '@@ -0,0 +1,8 @@' },
+      { t: 'add', l1: '', l2: 1, text: '+ <' + 'script setup lang="ts">' },
+      { t: 'add', l1: '', l2: 2, text: "+ const status = defineModel<'all' | 'active' | 'expired'>({ default: 'all' })" },
+      { t: 'add', l1: '', l2: 3, text: '+ <' + '/script>' },
+      { t: 'add', l1: '', l2: 4, text: '+ <template>' },
+      { t: 'add', l1: '', l2: 5, text: '+   <SegmentedControl v-model="status" :items="options" />' },
+      { t: 'add', l1: '', l2: 6, text: '+ </template>' }
+    ]
+  },
+  {
+    id: 'src/api/coupon.ts', tag: 'M', cls: 'dt-m', stat: '+42 −14',
+    lines: [
+      { t: 'filehdr', text: 'diff --git a/src/api/coupon.ts b/src/api/coupon.ts' },
+      { t: 'hunk', l1: '…', l2: '…', text: '@@ -18,6 +18,9 @@ export async function listCoupons(params: Query) {' },
+      { t: 'ctx', l1: 18, l2: 18, text: '  return request.get("/api/v2/coupons", {' },
+      { t: 'del', l1: 19, l2: '', text: '-   params: { page: params.page }' },
+      { t: 'add', l1: '', l2: 19, text: '+   params: { page: params.page, status: params.status }' },
+      { t: 'ctx', l1: 20, l2: 20, text: '  })' }
+    ]
+  },
+  {
+    id: 'src/legacy/oldCoupon.ts', tag: 'D', cls: 'dt-d', stat: '−15',
+    lines: [
+      { t: 'filehdr', text: 'deleted file mode 100644 · src/legacy/oldCoupon.ts' },
+      { t: 'hunk', l1: '…', l2: '…', text: '@@ -1,4 +0,0 @@' },
+      { t: 'del', l1: 1, l2: '', text: '- // Deprecated v1 coupon helper' },
+      { t: 'del', l1: 2, l2: '', text: '- export const LEGACY_TTL = 86400' }
+    ]
+  }
+];
+
+let selectedDiff = 'ALL';
+function renderDiff() {
+  const filesEl = document.getElementById('diffFiles');
+  filesEl.innerHTML = `
+    <div class="diff-file-row ${selectedDiff === 'ALL' ? 'sel' : ''}" onclick="selectDiff('ALL')">
+      <svg class="ic muted"><use href="#i-file"/></svg>
+      <span class="grow">全部文件（${DIFF_FILES.length}）</span>
+    </div>
+    <div style="height:1px;background:var(--line);margin:4px 4px"></div>
+    ${DIFF_FILES.map(f => `
+      <div class="diff-file-row ${selectedDiff === f.id ? 'sel' : ''}" onclick="selectDiff('${f.id}')">
+        <span class="diff-tag ${f.cls}">${f.tag}</span>
+        <span class="mono grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${f.id}">${f.id.split('/').pop()}</span>
+        <span class="xs faint mono">${f.stat}</span>
+      </div>
+    `).join('')}
+  `;
+
+  const targets = selectedDiff === 'ALL' ? DIFF_FILES : DIFF_FILES.filter(f => f.id === selectedDiff);
+  document.getElementById('diffCode').innerHTML = targets.flatMap(f => f.lines).map(line => {
+    if (line.t === 'filehdr') return `<div class="dline filehdr">${esc(line.text)}</div>`;
+    return `<div class="dline ${line.t}"><span class="ln">${line.l1}</span><span class="ln">${line.l2}</span><span class="tx">${esc(line.text)}</span></div>`;
+  }).join('');
+}
+function selectDiff(id) { selectedDiff = id; renderDiff(); }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+// Handoff Settings interactive auth states (multi-SSH key + HTTPS/HTTP keychain)
+const SSH_KEYS = [
+  { id: 'b', file: 'id_ed25519_b', email: 'cw@studio-b.io', algo: 'ED25519', source: '~/.ssh + ssh-agent', fp: 'SHA256:9kF3…a8Q', match: true, verified: true },
+  { id: 'corp', file: 'id_ed25519_corp', email: 'chenwei@corp-a.com', algo: 'ED25519', source: '~/.ssh 文件', fp: 'SHA256:4mL9…7cP', match: false, verified: false },
+  { id: 'client', file: 'id_rsa_client', email: 'contractor@client.org', algo: 'RSA 4096', source: '仅 ssh-agent', fp: 'SHA256:7xQ2…1vE', match: false, verified: false },
+];
+let settingsMode = 'ssh';
+let sshKeyOpen = true;
+let selectedSSHKey = 'b';
+let httpsAuthMode = 'account'; // 'auto' | 'account'
+let keychainSaved = true;
+let keychainPromptOpen = false;
+
+function setSettingsMode(mode, btn) {
+  settingsMode = mode;
+  sshKeyOpen = (mode === 'ssh');
+  keychainPromptOpen = false;
+  if (btn) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+  }
+  renderSettingsSheet();
+}
+function toggleSSHKeyMenu() { sshKeyOpen = !sshKeyOpen; renderSettingsSheet(); }
+function pickSSHKey(id) { selectedSSHKey = id; sshKeyOpen = false; renderSettingsSheet(); }
+function setHTTPSAuthMode(m) { httpsAuthMode = m; keychainPromptOpen = false; renderSettingsSheet(); }
+function toggleKeychainPrompt() { keychainPromptOpen = !keychainPromptOpen; renderSettingsSheet(); }
+function saveKeychainSecret() { keychainSaved = true; keychainPromptOpen = false; renderSettingsSheet(); }
+function clearKeychainSecret() { keychainSaved = false; keychainPromptOpen = false; renderSettingsSheet(); }
+
+function renderSettingsSheet() {
+  const sheet = document.getElementById('settingsSheet');
+  const key = SSH_KEYS.find(k => k.id === selectedSSHKey) || SSH_KEYS[0];
+  const tpl = settingsMode === 'ssh'
+    ? 'git@github.com:cw-studio/{仓库名}.git'
+    : settingsMode === 'https'
+      ? 'https://github.com/cw-studio/{仓库名}.git'
+      : 'http://git.lan.internal/team/{仓库名}.git';
+
+  const protoPill = settingsMode === 'ssh'
+    ? '<span class="pill p-blue">SSH</span>'
+    : settingsMode === 'https'
+      ? '<span class="pill p-green">HTTPS</span>'
+      : '<span class="pill p-orange">HTTP（内网明文）</span>';
+
+  let authControl = '';
+  if (settingsMode === 'ssh') {
+    authControl = `
+      <div style="display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="state-switch"><button>自动</button><button class="on">固定 key（防串号）</button></div>
+          <button class="pop" onclick="toggleSSHKeyMenu()">
+            <svg class="ic xs" style="color:var(--blue)"><use href="#i-key"/></svg>
+            <b>${key.file}</b>
+            <span class="xs muted">${key.email}</span>
+            <span class="xs mono faint">${key.fp}</span>
+            <svg class="ic xs faint"><use href="#i-chev"/></svg>
+          </button>
+          ${key.verified ? '<span class="pill p-green">服务器已接受</span>' : '<span class="pill p-gray">尚未验证</span>'}
+        </div>
+        ${sshKeyOpen ? `
+          <div class="key-popover">
+            <div class="xs muted" style="padding:3px 8px;display:flex;justify-content:space-between">
+              <span>本机发现 ${SSH_KEYS.length} 把 SSH 公钥候选（同一指纹自动合并去重，绝不读取私钥正文）</span>
+              <a>选择其他 .pub 文件…</a>
+            </div>
+            ${SSH_KEYS.map(k => `
+              <div class="key-option ${k.id === selectedSSHKey ? 'sel' : ''}" onclick="pickSSHKey('${k.id}')">
+                <svg class="ic" style="color:${k.id === selectedSSHKey ? 'var(--blue)' : 'var(--ink3)'}"><use href="#i-key"/></svg>
+                <div class="kmain">
+                  <div class="kname">
+                    <span>${k.file}</span>
+                    <span class="xs muted mono" style="font-weight:400">${k.email}</span>
+                    <span class="pill p-gray">${k.algo}</span>
+                    <span class="pill p-teal">${k.source}</span>
+                    ${k.match ? '<span class="pill p-green">推荐 · 匹配作者邮箱</span>' : ''}
+                  </div>
+                  <div class="kmeta mono">
+                    <span>${k.fp}</span>
+                    <span>${k.verified ? '· 上次连接服务器已接受' : '· 尚未对目标服务器验证'}</span>
+                  </div>
+                </div>
+                ${k.id === selectedSSHKey ? '<svg class="ic" style="color:var(--blue)"><use href="#i-check"/></svg>' : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  } else {
+    authControl = `
+      <div style="display:flex;flex-direction:column;gap:7px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <div class="state-switch">
+            <button class="${httpsAuthMode === 'auto' ? 'on' : ''}" onclick="setHTTPSAuthMode('auto')">系统 Keychain（自动）</button>
+            <button class="${httpsAuthMode === 'account' ? 'on' : ''}" onclick="setHTTPSAuthMode('account')">指定账号（防同域名串号）</button>
+          </div>
+          ${settingsMode === 'mixed' ? '<span class="xs" style="color:var(--orange)">HTTP 为明文传输，仅建议用于可信内网仓库</span>' : ''}
+        </div>
+        ${httpsAuthMode === 'account' ? `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div class="inp" style="width:170px"><svg class="ic xs muted"><use href="#i-person"/></svg><span>cw-dev</span></div>
+            ${keychainSaved
+              ? '<span class="pill p-green"><svg class="ic xs"><use href="#i-shield"/></svg>密码 / Token 已存于 macOS 钥匙串</span><button class="btn sm" onclick="toggleKeychainPrompt()">更新密码 / Token…</button><button class="btn sm ghost" onclick="clearKeychainSecret()">从钥匙串清除</button>'
+              : '<span class="pill p-gray">钥匙串中暂无密码（执行时安全弹窗询问）</span><button class="btn sm pri" onclick="toggleKeychainPrompt()">存入 macOS 钥匙串…</button>'}
+          </div>
+          ${keychainPromptOpen ? `
+            <div class="key-popover" style="padding:10px 12px;gap:8px">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px">
+                <svg class="ic" style="color:var(--green)"><use href="#i-shield"/></svg>
+                将账号 cw-dev 的密码 / Personal Access Token 存入 macOS 钥匙串
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <div class="inp mono" style="flex:1">••••••••••••••••••••••••••••</div>
+                <button class="btn sm" onclick="toggleKeychainPrompt()">取消</button>
+                <button class="btn sm pri" onclick="saveKeychainSecret()">存入钥匙串</button>
+              </div>
+              <div class="xs muted">仅写入系统 Keychain（按域名与路径隔离），绝不进入应用 SQLite、日志或备份文件。</div>
+            </div>
+          ` : ''}
+        ` : '<span class="xs muted">遵循本机 git-credential-osxkeychain；若同一域名下有多个账号，建议切换到「指定账号」。</span>'}
+      </div>
+    `;
+  }
+
+  const rowsHTML = settingsMode === 'mixed' ? `
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>web-admin</b></td>
+      <td><div class="inp mono ph">http://git.lan.internal/team/web-admin.git</div></td>
+      <td><span class="branch-chip">全部</span></td>
+      <td><span class="id-tag">cw-dev</span></td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">
+          <span class="xs muted">HTTP · cw-dev</span>
+          <span class="pill p-green">可以读取</span>
+        </div>
+      </td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>mobile-app</b></td>
+      <td><div class="inp mono override">git@github.com:mobile-b/app-ios.git</div></td>
+      <td><span class="branch-chip">main</span></td>
+      <td><span class="id-tag override">mobile-cw</span></td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">
+          <span class="xs" style="color:var(--purple)">SSH · id_rsa_client</span>
+          <span class="pill p-green">可以读取</span>
+        </div>
+      </td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>shared-ui</b></td>
+      <td><div class="inp mono override">/Volumes/SyncDisk/shared-ui.git</div></td>
+      <td><span class="branch-chip">main</span></td>
+      <td><span class="id-tag">cw-dev</span></td>
+      <td><span class="pill p-gray">本机 bare · 免认证</span></td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+  ` : `
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>web-admin</b></td>
+      <td><div class="inp mono ph">${tpl.replace('{仓库名}', 'web-admin')}</div></td>
+      <td><span class="branch-chip">全部</span></td>
+      <td><span class="id-tag">cw-dev</span></td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">
+          <span class="xs muted">${settingsMode === 'ssh' ? 'SSH · ' + key.file : (httpsAuthMode === 'account' ? 'HTTPS · cw-dev' : 'HTTPS · 系统钥匙串')}</span>
+          <span class="pill p-green">可以读取</span>
+        </div>
+      </td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>api-server</b></td>
+      <td><div class="inp mono ph">${tpl.replace('{仓库名}', 'api-server')}</div></td>
+      <td><span class="branch-chip">2 个分支</span></td>
+      <td><span class="id-tag">cw-dev</span></td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">
+          <span class="pill p-red">${settingsMode === 'ssh' ? '主机未信任' : '认证被拒 (401)'}</span>
+          <a>${settingsMode === 'ssh' ? '核对主机指纹…' : '更新密码 / Token…'}</a>
+        </div>
+      </td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+    <tr>
+      <td><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span></td>
+      <td><b>mobile-app</b></td>
+      <td><div class="inp mono override">${settingsMode === 'ssh' ? 'git@github.com:mobile-b/app-ios.git' : 'https://gitlab.other.io/mobile/app-ios.git'}</div></td>
+      <td><span class="branch-chip">main</span></td>
+      <td><span class="id-tag override">mobile-cw</span></td>
+      <td>
+        <div style="display:flex;flex-direction:column;gap:2px;align-items:flex-start">
+          <span class="xs" style="color:var(--purple)">${settingsMode === 'ssh' ? 'SSH · id_rsa_client' : 'HTTPS · mobile-bot'}</span>
+          <span class="pill p-green">可以读取</span>
+        </div>
+      </td>
+      <td><button class="btn sm">高级…</button></td>
+    </tr>
+  `;
+
+  sheet.innerHTML = `
+    <div class="sh-head">
+      <div class="sh-badge cfg"><svg class="ic md"><use href="#i-sliders"/></svg></div>
+      <div class="title">交接设置</div>
+      <span class="pill p-gray">电商平台 → B 电脑</span>
+      <span class="grow"></span>
+      <span class="xs muted">紫色表示该仓库单独设置</span>
+    </div>
+
+    <div class="sh-body">
+      <div class="card" style="background:var(--surface-sub)">
+        <div class="card-title" style="font-size:12.5px">项目默认值 <span class="xs muted" style="font-weight:400">认证面板随地址协议自动切换，单仓库可在「高级…」中覆盖</span></div>
+        <div class="hs-grid">
+          <span class="small muted">B 电脑上的作者</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <div class="inp" style="width:150px">cw-dev</div>
+            <div class="inp mono" style="flex:1">cw@studio-b.io</div>
+            <button class="btn sm"><svg class="ic xs"><use href="#i-person"/></svg>预设 ▾</button>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><span class="cb on"><svg class="ic xs"><use href="#i-check"/></svg></span>提交者同作者</label>
+          </div>
+          <span class="small muted">地址模板</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            ${protoPill}
+            <div class="inp mono" style="flex:1">${tpl}</div>
+            <span class="small muted">取回还原</span>
+            <span class="pop">本机默认 <svg class="ic xs faint"><use href="#i-chev"/></svg></span>
+          </div>
+          <span class="small muted" style="align-self:start;padding-top:6px">${settingsMode === 'ssh' ? 'SSH 认证' : '账号凭证'}</span>
+          ${authControl}
+        </div>
+      </div>
+
+      <div class="table-box">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:44px">参与</th>
+              <th style="width:120px">仓库</th>
+              <th>B 电脑上的地址</th>
+              <th style="width:82px">分支</th>
+              <th style="width:105px">B 上作者</th>
+              <th style="width:154px">认证与连接</th>
+              <th style="width:66px"></th>
+            </tr>
+          </thead>
+          <tbody>${rowsHTML}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="sh-foot">
+      <button class="btn"><svg class="ic xs"><use href="#i-refresh"/></svg>检查连接</button>
+      <span class="shield-note" style="margin-left:8px"><svg class="ic"><use href="#i-shield"/></svg>私钥与密码/Token 均由系统 OpenSSH / Keychain 保管</span>
+      <button class="btn" onclick="go('s-main')">取消</button>
+      <button class="btn pri" onclick="go('s-main')">保存</button>
+    </div>
+  `;
+}
+
+// Init
+setMainState('incoming');
+['recvSide', 'sendSide', 'detailSide', 'settingsSide'].forEach(id => renderSidebar(document.getElementById(id), { state: 'incoming' }));
+renderRecvSheet();
+renderSendSheet();
+renderDiff();
+renderSettingsSheet();
+</script>
+</body>
+</html>

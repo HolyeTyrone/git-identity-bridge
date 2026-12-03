@@ -122,4 +122,18 @@ final class WorkflowStateTests: XCTestCase, @unchecked Sendable {
         let both = await handoff.recent(scope, peerID: peer.id)
         XCTAssertEqual(both.map(\.incoming), [true, false])
     }
+
+    @MainActor func testHandoffCheckDrainsProgressEventsAndTracksPeerGranularity() async throws {
+        let f = try await GitFixture.make()
+        let (project, peer, _) = try await f.handedOffProject()
+        let otherPeer = try await f.makePeer(name: "C 电脑")
+        let (_, handoff) = try await objects(f)
+        let scope = HandoffScope.project(project.id)
+        XCTAssertFalse(handoff.isChecking(scope, peerID: peer.id))
+        await handoff.check(scope, peerID: peer.id)
+        await handoff.check(scope, peerID: otherPeer.id)
+        XCTAssertFalse(handoff.isChecking(scope, peerID: peer.id))
+        XCTAssertFalse(handoff.isChecking(scope, peerID: otherPeer.id))
+        XCTAssertFalse(handoff.tasks.events.isEmpty, "只读状态检查也应把进度事件刷新到 TaskCenter")
+    }
 }

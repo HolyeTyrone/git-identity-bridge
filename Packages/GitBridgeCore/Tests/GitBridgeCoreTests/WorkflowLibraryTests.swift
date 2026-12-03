@@ -116,6 +116,103 @@ final class WorkflowLibraryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(Presentation.branch("main"), "main")
     }
 
+    func testExportIdentityLinesAndRestoreSummaryIncludeCoAuthorsAndMultipleAuthors() {
+        let localA = Identity(name: "Alice", email: "alice@a.test")
+        let localB = Identity(name: "Bob", email: "bob@a.test")
+        let remote = Identity(name: "Peer", email: "peer@b.test")
+        let co = Identity(name: "CoDev", email: "co@a.test")
+
+        let summary = RewriteSummary(
+            head: "abc",
+            total: 3,
+            created: 3,
+            reused: 0,
+            identityChanges: 3,
+            signaturesRemoved: 0,
+            identityExamples: ["legacy-example"],
+            identityPreview: [
+                IdentityChangePreview(role: .author, from: localA, to: remote, commitCount: 2),
+                IdentityChangePreview(role: .committer, from: localA, to: remote, commitCount: 2),
+                IdentityChangePreview(role: .author, from: localB, to: remote, commitCount: 1),
+                IdentityChangePreview(role: .coAuthor, from: co, to: nil, commitCount: 1),
+            ]
+        )
+        let exportLines = Presentation.exportIdentityLines(summary)
+        XCTAssertEqual(exportLines.count, 3)
+        XCTAssertEqual(exportLines[0].text, "作者 / 提交者：Alice → Peer · 2 个提交")
+        XCTAssertEqual(exportLines[1].text, "作者：Bob → Peer · 1 个提交")
+        XCTAssertEqual(exportLines[2].text, "移除协作者：CoDev · 1 个提交")
+        XCTAssertEqual(exportLines[2].tone, .warning)
+
+        let legacyOnly = RewriteSummary(head: "abc", total: 1, created: 1, reused: 0, identityChanges: 1, signaturesRemoved: 0, identityExamples: ["raw line"])
+        XCTAssertEqual(Presentation.exportIdentityLines(legacyOnly).map(\.text), ["raw line"])
+
+        let restore = Presentation.restoreSummary(summary)
+        XCTAssertEqual(restore.short, "Alice → Peer 等 2 组")
+        XCTAssertTrue(restore.full.contains(localA.display) && restore.full.contains(localB.display))
+        XCTAssertEqual(restore.coAuthors.map(\.text), ["移除协作者：CoDev · 1 个提交"])
+        XCTAssertEqual(restore.coAuthors.first?.tone, .warning)
+    }
+
+    @MainActor func testAuthPresentationSSHCandidateAndDiffLines() async throws {
+        XCTAssertEqual(Presentation.transportPill(for: "git@github.com:org/repo.git"), Pill("SSH", .incoming))
+        XCTAssertEqual(Presentation.transportPill(for: "https://github.com/org/repo.git"), Pill("HTTPS", .success))
+        XCTAssertEqual(Presentation.transportPill(for: "http://git.lan/team/repo.git"), Pill("HTTP", .warning))
+        XCTAssertEqual(Presentation.transportPill(for: "/tmp/bare.git"), Pill("本机 bare", .neutral))
+
+        let fixedSSH = SSHProfile(mode: .fixed, keyPath: "/Users/me/.ssh/id_ed25519_work", publicFingerprint: "SHA256:abcdef1234567890wxyz")
+        XCTAssertEqual(Presentation.authSummary(url: "git@github.com:org/repo.git", ssh: fixedSSH), "SSH · id_ed25519_work")
+        let httpsUser = SSHProfile(mode: .automatic, httpsUsername: "cw-dev")
+        XCTAssertEqual(Presentation.authSummary(url: "https://github.com/org/repo.git", ssh: httpsUser), "HTTPS · cw-dev")
+        XCTAssertEqual(Presentation.authSummary(url: "http://git.lan/org/repo.git", ssh: SSHProfile()), "HTTP · 系统钥匙串")
+        XCTAssertEqual(Presentation.authSummary(url: "/tmp/bare.git", ssh: fixedSSH), "本机 bare")
+
+        let candidate = SSHCandidate(
+            fingerprint: "SHA256:9kF3abc1234567890a8Q",
+            description: "256 SHA256:9kF3abc1234567890a8Q cw@studio-b.io (ED25519)",
+            publicPath: "/Users/me/.ssh/id_ed25519_b.pub",
+            keyPath: "/Users/me/.ssh/id_ed25519_b",
+            source: "~/.ssh · ssh-agent",
+            permissions: "600"
+        )
+        XCTAssertEqual(candidate.displayName, "id_ed25519_b")
+        XCTAssertEqual(candidate.comment, "cw@studio-b.io")
+        XCTAssertEqual(candidate.algorithm, "ED25519")
+        XCTAssertTrue(candidate.matches(email: "cw@studio-b.io"))
+        XCTAssertFalse(candidate.matches(email: "other@example.com"))
+
+        let diffText = """
+        diff --git a/app.swift b/app.swift
+        @@ -10,2 +10,3 @@
+         let a = 1
+        -let b = 2
+        +let b = 3
+        +let c = 4
+        """
+        let lines = Presentation.diffLines(diffText)
+        XCTAssertEqual(lines.map(\.kind), [.fileHeader, .hunk, .context, .deletion, .addition, .addition])
+        XCTAssertEqual(lines[2].oldLine, 10); XCTAssertEqual(lines[2].newLine, 10)
+        XCTAssertEqual(lines[3].oldLine, 11); XCTAssertNil(lines[3].newLine)
+        XCTAssertNil(lines[4].oldLine); XCTAssertEqual(lines[4].newLine, 11)
+        XCTAssertEqual(lines[5].newLine, 12)
+
+        // Verify HTTPS explicit username configures per-URL username & useHttpPath in PreparedAuthentication
+        let f = try await GitFixture.make()
+        let target = PublishTarget(
+            repositoryID: f.repository.id,
+            name: "HTTPS B",
+            url: "https://git.example.test/team/repo.git",
+            sourceRef: "refs/heads/main",
+            targetRef: "refs/heads/main",
+            rules: IdentityRules(author: .preserve, committer: .preserve, importAuthor: .preserve, importCommitter: .preserve),
+            ssh: httpsUser
+        )
+        let prepared = try await f.engine.ssh.prepare(target: target, source: f.repository, runner: f.engine.runner)
+        XCTAssertTrue(prepared.config.contains("credential.helper=osxkeychain"))
+        XCTAssertTrue(prepared.config.contains("credential.useHttpPath=true"))
+        XCTAssertTrue(prepared.config.contains("credential.https://git.example.test/team/repo.git.username=cw-dev"))
+    }
+
     @MainActor func testCreatePeerFromLegacyGroupPrefillsAuthorAndBinds() async throws {
         let f = try await GitFixture.make()
         let target = try await f.target()

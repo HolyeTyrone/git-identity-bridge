@@ -22,6 +22,7 @@ public final class ReceiveFlow: Identifiable {
     public private(set) var results: [ReceiveResult] = []
     @ObservationIgnored private var names: [ReceiveBranchKey: String] = [:]
     @ObservationIgnored private var ignoredItems: Set<UUID> = []
+    @ObservationIgnored private var skippedItems: Set<UUID> = []
     @ObservationIgnored private var stoppedTargets: Set<UUID> = []
 
     public init(scope: HandoffScope, peerID: UUID, library: LibraryStore, tasks: TaskCenter) {
@@ -32,7 +33,7 @@ public final class ReceiveFlow: Identifiable {
     public var peerName: String { library.peers.first { $0.id == peerID }?.name ?? "B" }
 
     public func start() async {
-        phase = .checking; results = []
+        phase = .checking; results = []; skippedItems = []
         let ok = await tasks.perform("从 \(peerName) 取回") {
             let batch = try await self.engine.prepareReceive(scope: self.scope, peerID: self.peerID, excluding: self.excluded,
                                                              localBranchNames: self.names, progress: self.tasks.progressSink)
@@ -46,6 +47,13 @@ public final class ReceiveFlow: Identifiable {
     public func skip(_ repositoryID: UUID) async {
         excluded.insert(repositoryID)
         await start()
+    }
+
+    /// 「本次跳过」 a single conflicting branch in review: leave it out of this batch without ignoring it permanently.
+    public func skipItem(_ item: ReceiveItem) {
+        skippedItems.insert(item.id)
+        batch?.items.removeAll { $0.id == item.id }
+        selection.remove(item.id)
     }
 
     public func rename(_ item: ReceiveItem, to branch: String) async {
@@ -134,7 +142,7 @@ public final class ReceiveFlow: Identifiable {
 
     private func adopt(_ incoming: ReceiveBatch, reanalyzed repositoryID: UUID?) async throws {
         var batch = incoming
-        batch.items.removeAll { ignoredItems.contains($0.id) }
+        batch.items.removeAll { ignoredItems.contains($0.id) || skippedItems.contains($0.id) }
         batch.remoteDeletedTargetIDs.removeAll { stoppedTargets.contains($0) }
         var plans: [UUID: SyncPlan] = [:]
         for item in batch.items {

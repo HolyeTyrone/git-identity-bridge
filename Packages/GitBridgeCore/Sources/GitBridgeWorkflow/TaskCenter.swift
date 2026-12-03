@@ -91,6 +91,12 @@ public final class TaskCenter {
         await pump()
     }
 
+    /// Flushes buffered progress events (for read-only operations that run outside the write slot).
+    public func drainProgress() {
+        let drained = buffer.drain()
+        if !drained.isEmpty { events = Array((events + drained).suffix(2000)) }
+    }
+
     public func clearError() { lastError = nil }
 
     /// Results to verify: pushes whose remote state is unknown and applies needing a check.
@@ -106,8 +112,7 @@ public final class TaskCenter {
     }
 
     private func pump() async {
-        let drained = buffer.drain()
-        if !drained.isEmpty { events = Array((events + drained).suffix(2000)) }
+        drainProgress()
         if let update = try? await engine.store.changedTasks(since: revision) {
             revision = update.revision
             let sorted = update.tasks.sorted { $0.created > $1.created }
